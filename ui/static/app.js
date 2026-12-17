@@ -1321,127 +1321,241 @@ async function loadAccess() {
     }
   } catch (_) {}
   await renderAccessKeys(kr.keys || []);
-  loadAccessGroups();
+  const groupsReady = loadAccessGroups();
   loadMyKey();
-  loadSsoConfig();
+  groupsReady.then(() => loadSsoConfig());   // provider cards list the groups that link them
   accessLoaded = true;
 }
 
 // ---- Single sign-on admin (Access tab) --------------------------------
 // Config round-trips through /api/auth/sso/config (admin only). Client
 // secrets are write-only: the API reports client_secret_set, and a blank
-// secret field keeps the stored one.
+// secret field keeps the stored one. Which access group someone lands in is
+// set on the GROUP (its `sso` block, edited in the group editor); the
+// provider cards hold connection, who may sign in, and admins.
 const SSO_PRESETS = {
-  google: { id: "google", label: "Google", type: "oidc", issuer: "https://accounts.google.com" },
+  google: { id: "google", label: "Google", type: "oidc", issuer: "https://accounts.google.com",
+    tip: "Google Cloud console → APIs & Services → Credentials → OAuth client ID (Web application). Google sends no groups: use emails or domains on your access groups." },
   microsoft: { id: "microsoft", label: "Microsoft", type: "oidc",
-    issuer: "https://login.microsoftonline.com/YOUR-TENANT-ID/v2.0",
-    require_verified_email: false },
-  github: { id: "github", label: "GitHub", type: "github" },
-  okta: { id: "okta", label: "Okta", type: "oidc", issuer: "https://YOUR-ORG.okta.com" },
+    issuer: "https://login.microsoftonline.com/YOUR-TENANT-ID/v2.0", require_verified_email: false,
+    tip: "Entra ID → App registrations → New registration (Web). For groups: Token configuration → Add groups claim; they arrive as object IDs." },
+  github: { id: "github", label: "GitHub", type: "github",
+    tip: "GitHub → Settings → Developer settings → OAuth Apps → New OAuth App. Link org names or org/team on your access groups." },
+  okta: { id: "okta", label: "Okta", type: "oidc", issuer: "https://YOUR-ORG.okta.com",
+    tip: "Okta admin → Applications → Create App Integration → OIDC, Web Application. Add a groups claim to the ID token for group links." },
   authentik: { id: "authentik", label: "Authentik", type: "oidc",
-    issuer: "https://auth.example.com/application/o/llama-farm" },
+    issuer: "https://auth.example.com/application/o/llama-farm",
+    tip: "Authentik → Applications → Create with provider (OAuth2/OpenID). Its groups scope sends group names." },
   keycloak: { id: "keycloak", label: "Keycloak", type: "oidc",
-    issuer: "https://keycloak.example.com/realms/YOUR-REALM" },
-  oidc: { id: "sso", label: "Single sign-on", type: "oidc", issuer: "" },
+    issuer: "https://keycloak.example.com/realms/YOUR-REALM",
+    tip: "Keycloak → Clients → Create (OpenID Connect, client authentication on). Add a Group Membership mapper named groups." },
+  oidc: { id: "sso", label: "Single sign-on", type: "oidc", issuer: "",
+    tip: "Register a web application with your provider, using the callback URL above." },
 };
 let _ssoCfg = null;
+let _ssoUsers = [];
+const _ssoOpen = new Set();
+
+function _ssoIcon(p) {
+  const id = String((p && (p.provider || p.id)) || "");
+  if (p && p.type === "github" || id.startsWith("github")) return "fa-brands fa-github";
+  if (id.startsWith("google")) return "fa-brands fa-google";
+  if (id.startsWith("microsoft")) return "fa-brands fa-microsoft";
+  return "fa-solid fa-id-badge";
+}
+function _ssoAgo(ts) {
+  if (!ts) return "never";
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+// an on/off chip (data-f names the field); its state is the "active" class
+function _ssoChip(f, on, label, title = "") {
+  return `<button type="button" class="hw-chip sso-chip${on ? " active" : ""}" data-f="${f}" aria-pressed="${on ? "true" : "false"}"${title ? ` title="${escHtml(title)}"` : ""}><i class="fa-solid ${on ? "fa-toggle-on" : "fa-toggle-off"}"></i> ${escHtml(label)}</button>`;
+}
+// a single-choice chip group (no radios, no selects): its choice is data-value
+function _ssoPick(f, options, sel, id = "") {
+  return `<div class="chip-group sso-pick"${f ? ` data-f="${f}"` : ""}${id ? ` id="${id}"` : ""} data-value="${escHtml(sel)}">${options.map(([v, label, icon]) =>
+    `<button type="button" class="hw-chip${v === sel ? " active" : ""}" data-v="${escHtml(v)}">${icon ? `<i class="${icon}"></i> ` : ""}${escHtml(label)}</button>`).join("")}</div>`;
+}
+function _ssoPickWire(root, onChange) {
+  root.querySelectorAll(".sso-pick").forEach(g => g.querySelectorAll(".hw-chip").forEach(b => b.onclick = () => {
+    g.querySelectorAll(".hw-chip").forEach(x => x.classList.toggle("active", x === b));
+    g.dataset.value = b.dataset.v;
+    if (onChange) onChange(g);
+  }));
+}
+function _ssoChipSet(el, on) {
+  el.classList.toggle("active", !!on);
+  el.setAttribute("aria-pressed", on ? "true" : "false");
+  const i = el.querySelector("i.fa-toggle-on, i.fa-toggle-off");
+  if (i) i.className = `fa-solid ${on ? "fa-toggle-on" : "fa-toggle-off"}`;
+}
+function _ssoDirty(on = true) { const d = $("#sso-dirty"); if (d) d.hidden = !on; }
 
 async function loadSsoConfig() {
   const card = $("#sso-card");
   if (!card) return;
+  // unsaved provider edits stay on screen: only the people list refreshes
+  if (_ssoCfg && !card.hidden && !$("#sso-dirty")?.hidden) { loadSsoUsers(); return; }
   try {
     _ssoCfg = await api("GET", "/api/auth/sso/config");
-  } catch (_) { card.hidden = true; return; }   // not admin
+  } catch (_) { card.hidden = true; _ssoCfg = null; return; }   // not admin
   card.hidden = false;
   _ssoRender();
+  _ssoDirty(false);
+  loadSsoUsers();
 }
 
-function _ssoLines(v) { return (v || []).join("\n"); }
 function _ssoSplit(v) { return String(v || "").split(/[\s,]+/).map(s => s.trim()).filter(Boolean); }
+
+// the access groups that link to this provider (or to any provider)
+function _ssoLinkedGroups(pid) {
+  return Object.values(window._accessGroups || {}).filter(g => {
+    const r = (g.grants || {}).sso || {};
+    return (r.links || []).some(l => l.split(":")[0] === pid || l.split(":")[0] === "*")
+      || (r.emails || []).length || (r.domains || []).length;
+  });
+}
 
 function _ssoRender() {
   const c = _ssoCfg || { providers: [] };
-  $("#sso-enabled").checked = !!c.enabled;
+  const en = $("#sso-enabled");
+  en.innerHTML = `<i class="fa-solid ${c.enabled ? "fa-toggle-on" : "fa-toggle-off"}"></i> ${c.enabled ? "Enabled" : "Turned off"}`;
+  _ssoChipSet(en, c.enabled);
   $("#sso-public-url").value = c.public_url || "";
-  $("#sso-redirect-base").textContent = c.public_url || c.redirect_base || location.origin;
+  const base = c.public_url || c.redirect_base || location.origin;
+  $("#sso-redirect-base").textContent = base;
+  const on = c.providers.filter(p => p.enabled).length;
+  const warn = c.providers.reduce((n, p) => n + (p.warnings || []).length, 0);
+  const st = $("#sso-status");
+  st.className = "sso-pill " + (!c.enabled ? "off" : warn ? "warn" : on ? "ok" : "off");
+  st.textContent = !c.enabled ? "off" : `${on} of ${c.providers.length} provider${c.providers.length === 1 ? "" : "s"} on`
+    + (warn ? ` · ${warn} to fix` : "");
   const groups = c.groups || [];
   const host = $("#sso-providers");
   if (!c.providers.length) {
-    host.innerHTML = '<p class="hint">No providers yet. Add one below, register the redirect URL with the provider, then paste its client ID and secret here.</p>';
+    host.innerHTML = '<p class="hint sso-empty">No providers yet. Pick one below, register the callback URL it shows with the provider, then paste its client ID and secret.</p>';
+    _ssoRenderInviteForm();
     return;
   }
   host.innerHTML = c.providers.map((p, i) => {
     const gh = p.type === "github";
-    const opt = (v, sel) => `<option value="${escHtml(v)}"${v === sel ? " selected" : ""}>${escHtml(v || "(none: only mapped groups or admins)")}</option>`;
-    const gmap = Object.entries(p.group_map || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
-    const base = c.public_url || c.redirect_base || location.origin;
-    return `<div class="sso-prov" data-sso-i="${i}">
-      <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px">
-        <b style="flex:1">${escHtml(p.label || p.id)} <span class="hint">${gh ? "GitHub" : "OpenID Connect"} · ${escHtml(p.id)}</span></b>
-        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="enabled"${p.enabled ? " checked" : ""}> On</label>
-        <button class="small" data-sso-test="${escHtml(p.id)}"${p._new ? " disabled title=\"Save first\"" : ""}>Test</button>
-        <button class="small danger" data-sso-del="${i}">Remove</button>
+    const pre = SSO_PRESETS[(p.id || "").replace(/-\d+$/, "")] || (gh ? SSO_PRESETS.github : SSO_PRESETS.oidc);
+    const cb = `${base}/api/auth/sso/${p.id}/callback`;
+    const warns = p.warnings || [];
+    const h = p.health || {};
+    const state = !p.enabled ? ["off", "off"] : warns.length ? ["warn", "needs attention"] : ["ok", "on"];
+    const linked = _ssoLinkedGroups(p.id);
+    const legacy = Object.entries(p.group_map || {});
+    const open = p._new || _ssoOpen.has(p.id);
+    return `<details class="sso-prov" data-sso-i="${i}"${open ? " open" : ""}>
+      <summary>
+        <i class="${_ssoIcon(p)} sso-prov-icon"></i>
+        <span class="sso-prov-name"><b>${escHtml(p.label || p.id)}</b><small>${gh ? "GitHub" : "OpenID Connect"} · ${escHtml(p.id)}</small></span>
+        <span class="sso-pill ${state[0]}">${state[1]}</span>
+        <span class="sso-prov-meta">${p.users || 0} ${p.users === 1 ? "person" : "people"} · last sign-in ${_ssoAgo(p.last_login)}</span>
+        <i class="fa-solid fa-chevron-down sso-caret"></i>
+      </summary>
+      <div class="sso-prov-body">
+        ${warns.length ? `<ul class="sso-warn">${warns.map(w => `<li><i class="fa-solid fa-triangle-exclamation"></i> ${escHtml(w)}</li>`).join("")}</ul>` : ""}
+        <div class="sso-chips">
+          ${_ssoChip("enabled", p.enabled, "Provider on", "Show this provider's button on the sign-in screen")}
+        </div>
+        <section class="acc-sec">
+          <div class="acc-sec-head"><h4><i class="fa-solid fa-plug"></i> Connection</h4><p>${escHtml(pre.tip || "")}</p></div>
+          <div class="sso-callback">
+            <span class="hint">Callback URL</span><code>${escHtml(cb)}</code>
+            <button type="button" class="small" data-sso-copy="${escHtml(cb)}"><i class="fa-solid fa-copy"></i> Copy</button>
+          </div>
+          <div class="acc-grid2">
+            <label class="acc-field"><span>ID <span class="hint">(in the URL${p._new ? "" : ", fixed"})</span></span><input data-f="id" value="${escHtml(p.id)}"${p._new ? "" : " readonly"}></label>
+            <label class="acc-field">Button label<input data-f="label" value="${escHtml(p.label || "")}"></label>
+            ${gh ? "" : `<label class="acc-field">Issuer URL<input data-f="issuer" value="${escHtml(p.issuer || "")}" placeholder="https://…"></label>`}
+            <label class="acc-field">Client ID<input data-f="client_id" value="${escHtml(p.client_id || "")}" autocomplete="off"></label>
+            <label class="acc-field">Client secret<input data-f="client_secret" type="password" autocomplete="new-password" placeholder="${p.client_secret_set ? "stored: leave blank to keep" : "paste the secret"}"></label>
+            ${gh ? "" : `<div class="acc-field">How the secret is sent${_ssoPick("token_auth", [["post", "In the request (post)"], ["basic", "HTTP basic"]], p.token_auth || "post")}</div>`}
+          </div>
+        </section>
+        <section class="acc-sec">
+          <div class="acc-sec-head"><h4><i class="fa-solid fa-door-open"></i> Who can sign in</h4><p>Leave the lists empty to admit only the people your access groups link (provider groups, emails, domains) or that you added under People.</p></div>
+          <div class="acc-grid2">
+            <label class="acc-field">Allowed email domains<input data-f="allowed_domains" value="${escHtml((p.allowed_domains || []).join(", "))}" placeholder="example.com"></label>
+            <label class="acc-field">Allowed emails<input data-f="allowed_emails" value="${escHtml((p.allowed_emails || []).join(", "))}"></label>
+            <label class="acc-field">Blocked emails<input data-f="blocked_emails" value="${escHtml((p.blocked_emails || []).join(", "))}"></label>
+          </div>
+          <div class="sso-chips">
+            ${_ssoChip("require_verified_email", p.require_verified_email !== false, "Require verified email", "Email rules only trust an address the provider verified (Microsoft Entra sends no verified flag: turn this off there)")}
+            ${_ssoChip("allow_any", !!p.allow_any, "Allow any account", "Anyone with an account at this provider may sign in (lands in the default group)")}
+          </div>
+        </section>
+        <section class="acc-sec">
+          <div class="acc-sec-head"><h4><i class="fa-solid fa-people-group"></i> Groups &amp; admins</h4><p>Access groups pick their members from this provider on the group itself.</p></div>
+          <div class="sso-linked">${linked.length
+            ? linked.map(g => `<span class="hw-chip sso-tag"><i class="fa-solid fa-link"></i> ${escHtml(g.name || g.id)}</span>`).join("")
+            : '<span class="hint">No access group links this provider yet: Edit group → Members from single sign-on.</span>'}</div>
+          ${legacy.length ? `<p class="hint">Saving moves these older mappings onto the groups: ${legacy.map(([k, v]) => `<code>${escHtml(k)} → ${escHtml(v)}</code>`).join(" ")}</p>` : ""}
+          <div class="acc-grid2">
+            <div class="acc-field sso-wide"><span>Default access group <span class="hint">(for people not linked to a group)</span></span>${_ssoPick("default_group", [["", "None: only linked people"], ...groups.map(g => [g, ((window._accessGroups || {})[g] || {}).name || g])], p.default_group || "")}</div>
+            ${gh ? "" : `<label class="acc-field">Groups claim<input data-f="groups_claim" value="${escHtml(p.groups_claim || "groups")}"></label>`}
+            <label class="acc-field">Admin emails<input data-f="admin_emails" value="${escHtml((p.admin_emails || []).join(", "))}"></label>
+            <label class="acc-field">${gh ? "Admin orgs/teams" : "Admin provider groups"}<input data-f="admin_groups" value="${escHtml((p.admin_groups || []).join(", "))}" placeholder="${gh ? "my-org/admins" : "farm-admins"}"></label>
+          </div>
+          <div class="sso-chips">
+            ${_ssoChip("sync_on_login", p.sync_on_login !== false, "Follow the provider at every sign-in", "Re-check each person's groups and admin flag at every sign-in. People whose groups you set by hand stay as set.")}
+          </div>
+        </section>
+        <div class="sso-prov-foot">
+          <span class="hint">${h.last_ok_at ? `last good sign-in ${_ssoAgo(h.last_ok_at)}` : "no sign-in since the farm started"}${h.last_error_at ? ` · last refusal ${_ssoAgo(h.last_error_at)}: ${escHtml(h.last_error || "")}${h.last_error_detail ? ` (${escHtml(h.last_error_detail)})` : ""}` : ""}</span>
+          <span style="flex:1"></span>
+          <button type="button" class="small" data-sso-test="${escHtml(p.id)}"${p._new ? ' disabled title="Save first"' : ""}><i class="fa-solid fa-stethoscope"></i> Test</button>
+          <button type="button" class="small danger" data-sso-del="${i}"><i class="fa-solid fa-trash"></i> Remove</button>
+        </div>
+        <ul class="sso-checks" id="sso-checks-${escHtml(p.id)}" hidden></ul>
       </div>
-      <p class="hint" style="margin:0 0 6px">Redirect / callback URL: <code>${escHtml(base)}/api/auth/sso/${escHtml(p.id)}/callback</code></p>
-      <div class="sso-grid">
-        <label>ID (in the URL)<input data-f="id" value="${escHtml(p.id)}"${p._new ? "" : " readonly"}></label>
-        <label>Button label<input data-f="label" value="${escHtml(p.label || "")}"></label>
-        ${gh ? "" : `<label>Issuer URL<input data-f="issuer" value="${escHtml(p.issuer || "")}" placeholder="https://…"></label>`}
-        <label>Client ID<input data-f="client_id" value="${escHtml(p.client_id || "")}" autocomplete="off"></label>
-        <label>Client secret<input data-f="client_secret" type="password" autocomplete="new-password" placeholder="${p.client_secret_set ? "stored — leave blank to keep" : "paste secret"}"></label>
-        <label>Default access group<select data-f="default_group">${opt("", p.default_group)}${groups.map(g => opt(g, p.default_group)).join("")}</select></label>
-        <label>Allowed email domains<input data-f="allowed_domains" value="${escHtml((p.allowed_domains || []).join(", "))}" placeholder="example.com"></label>
-        <label>Allowed emails<input data-f="allowed_emails" value="${escHtml((p.allowed_emails || []).join(", "))}"></label>
-        <label>Admin emails<input data-f="admin_emails" value="${escHtml((p.admin_emails || []).join(", "))}"></label>
-        <label>${gh ? "Admin orgs/teams (org or org/team)" : "Admin provider groups"}<input data-f="admin_groups" value="${escHtml((p.admin_groups || []).join(", "))}"></label>
-        <label>Blocked emails<input data-f="blocked_emails" value="${escHtml((p.blocked_emails || []).join(", "))}"></label>
-        ${gh ? "" : `<label>Groups claim<input data-f="groups_claim" value="${escHtml(p.groups_claim || "groups")}"></label>`}
-        <label style="grid-column: 1 / -1">${gh ? "Org/team → access group" : "Provider group → access group"} (one per line: <code>${gh ? "my-org/my-team" : "provider-group"} = ${escHtml(groups[0] || "group-id")}</code>)<textarea data-f="group_map" rows="2">${escHtml(gmap)}</textarea></label>
-      </div>
-      <div class="row" style="gap:12px; flex-wrap:wrap; margin-top:6px">
-        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="require_verified_email"${p.require_verified_email !== false ? " checked" : ""}> Require verified email</label>
-        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="sync_on_login"${p.sync_on_login !== false ? " checked" : ""}> Update group/admin on every sign-in</label>
-        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="allow_any"${p.allow_any ? " checked" : ""}> Allow any account from this provider</label>
-        ${gh ? "" : `<label class="auto-refresh" style="margin:0">Token auth <select data-f="token_auth">${["post", "basic"].map(v => `<option${v === (p.token_auth || "post") ? " selected" : ""}>${v}</option>`).join("")}</select></label>`}
-      </div>
-      <ul class="sso-checks" id="sso-checks-${escHtml(p.id)}" hidden></ul>
-    </div>`;
+    </details>`;
   }).join("");
-  host.querySelectorAll("[data-sso-del]").forEach(b => b.onclick = () => {
+  host.querySelectorAll("details.sso-prov").forEach(d => d.addEventListener("toggle", () => {
+    const p = c.providers[Number(d.dataset.ssoI)];
+    if (p) { if (d.open) _ssoOpen.add(p.id); else _ssoOpen.delete(p.id); }
+  }));
+  host.querySelectorAll("[data-sso-del]").forEach(b => b.onclick = async () => {
+    const p = c.providers[Number(b.dataset.ssoDel)];
+    if (p && !p._new && !(await window.farmConfirm({ title: "Remove provider?", body: `Remove ${p.label || p.id}? When you save, its ${p.users || 0} ${p.users === 1 ? "person is" : "people are"} signed out; their keys stay listed under People for clean-up.`, ok: "Remove", danger: true }))) return;
     _ssoCollect();
     _ssoCfg.providers.splice(Number(b.dataset.ssoDel), 1);
     _ssoRender();
+    _ssoDirty();
   });
   host.querySelectorAll("[data-sso-test]").forEach(b => b.onclick = () => _ssoTest(b.dataset.ssoTest));
+  host.querySelectorAll("[data-sso-copy]").forEach(b => b.onclick = async () => { await copyText(b.dataset.ssoCopy); toast("callback URL copied", "ok"); });
+  host.querySelectorAll(".sso-chip[data-f]").forEach(b => b.onclick = () => { _ssoChipSet(b, !b.classList.contains("active")); _ssoDirty(); });
+  _ssoPickWire(host, () => _ssoDirty());
+  host.querySelectorAll("input, select").forEach(el => el.addEventListener("input", () => _ssoDirty()));
+  _ssoRenderInviteForm();
 }
 
 function _ssoCollect() {
   const c = _ssoCfg;
-  c.enabled = $("#sso-enabled").checked;
+  c.enabled = $("#sso-enabled").classList.contains("active");
   c.public_url = $("#sso-public-url").value.trim();
   document.querySelectorAll("#sso-providers [data-sso-i]").forEach(el => {
     const p = c.providers[Number(el.dataset.ssoI)];
     const f = (k) => el.querySelector(`[data-f="${k}"]`);
     for (const k of ["id", "label", "issuer", "client_id", "default_group", "groups_claim", "token_auth"]) {
-      if (f(k)) p[k] = f(k).value.trim();
+      const el = f(k);
+      if (el) p[k] = String(el.classList.contains("sso-pick") ? el.dataset.value : el.value).trim();
     }
     for (const k of ["allowed_domains", "allowed_emails", "admin_emails", "admin_groups", "blocked_emails"]) {
       if (f(k)) p[k] = _ssoSplit(f(k).value);
     }
     for (const k of ["enabled", "require_verified_email", "sync_on_login", "allow_any"]) {
-      if (f(k)) p[k] = f(k).checked;
+      if (f(k)) p[k] = f(k).classList.contains("active");
     }
     const sec = f("client_secret")?.value || "";
     if (sec) p.client_secret = sec; else delete p.client_secret;
-    const gm = {};
-    for (const line of String(f("group_map")?.value || "").split("\n")) {
-      const i = line.indexOf("=");
-      if (i > 0) {
-        const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
-        if (k && v) gm[k] = v;
-      }
-    }
-    p.group_map = gm;
   });
   return c;
 }
@@ -1455,21 +1569,40 @@ async function _ssoTest(id) {
         `<li>Redirect URI: <code>${escHtml(r.redirect_uri)}</code></li>` +
         (r.client_secret_set ? "" : "<li>No client secret stored.</li>");
       ul.hidden = false;
+      ul.className = "sso-checks " + (r.ok ? "ok" : "bad");
     }
     toast(r.ok ? `${id}: provider reachable` : `${id}: check failed`, r.ok ? "ok" : "bad");
   } catch (e) { toast(e.message || "test failed", "bad"); }
 }
 
+on("#sso-enabled", "click", () => {
+  if (!_ssoCfg) return;
+  _ssoCollect();
+  _ssoCfg.enabled = !_ssoCfg.enabled;
+  _ssoRender();
+  _ssoDirty();
+});
+on("#sso-public-url", "input", () => _ssoDirty());
+
 on("#sso-save", "click", async () => {
   if (!_ssoCfg) return;
   const c = _ssoCollect();
   const body = { enabled: c.enabled, public_url: c.public_url,
-    providers: c.providers.map(p => { const o = Object.assign({}, p); delete o._new; delete o.client_secret_set; return o; }) };
+    providers: c.providers.map(p => {
+      const o = Object.assign({}, p);
+      for (const k of ["_new", "client_secret_set", "users", "last_login", "health", "warnings"]) delete o[k];
+      return o;
+    }) };
   try {
+    const keepGroups = _ssoCfg.groups;
     _ssoCfg = await api("POST", "/api/auth/sso/config", body);
+    _ssoCfg.groups = _ssoCfg.groups || keepGroups;
     _ssoRender();
+    _ssoDirty(false);
     toast("single sign-on saved", "ok");
-  } catch (e) { toast(e.message || "save failed", "bad"); }
+    loadAccessGroups();   // older provider mappings may have moved onto groups
+    loadSsoUsers();
+  } catch (e) { toast(e.message || "save failed", "bad", 12000); }
 });
 
 document.addEventListener("click", (ev) => {
@@ -1478,15 +1611,179 @@ document.addEventListener("click", (ev) => {
   _ssoCollect();
   const pre = Object.assign({ enabled: false, allowed_domains: [], allowed_emails: [],
     admin_emails: [], admin_groups: [], blocked_emails: [], group_map: {},
-    default_group: (_ssoCfg.groups || [])[0] || "", require_verified_email: true,
+    default_group: "", require_verified_email: true,
     sync_on_login: true, allow_any: false, groups_claim: "groups", token_auth: "post",
     client_id: "", _new: true }, SSO_PRESETS[b.dataset.ssoAdd] || SSO_PRESETS.oidc);
+  delete pre.tip;
   let id = pre.id, n = 2;
   while (_ssoCfg.providers.some(p => p.id === id)) id = `${pre.id}-${n++}`;
   pre.id = id;
   _ssoCfg.providers.push(pre);
   _ssoRender();
+  _ssoDirty();
 });
+
+// ---- People: SSO users and invites ----
+async function loadSsoUsers() {
+  try {
+    const r = await api("GET", "/api/auth/sso/users");
+    _ssoUsers = r.users || [];
+  } catch (_) { _ssoUsers = []; }
+  _ssoRenderUsers();
+}
+
+function _ssoRenderInviteForm() {
+  const wrap = $("#sso-inv-provider-wrap");
+  if (!wrap || !_ssoCfg) return;
+  const provs = (_ssoCfg.providers || []).filter(p => !p._new);
+  const cur = $("#sso-inv-provider")?.dataset.value || "*";
+  wrap.innerHTML = _ssoPick("", [["*", "Any provider", "fa-solid fa-globe"], ...provs.map(p => [p.id, p.label || p.id, _ssoIcon(p)])],
+    provs.some(p => p.id === cur) ? cur : "*", "sso-inv-provider");
+  _ssoPickWire(wrap);
+  const host = $("#sso-inv-groups");
+  const picked = new Set([...host.querySelectorAll(".hw-chip.active")].map(x => x.dataset.g));
+  host.innerHTML = (_ssoCfg.groups || []).map(g =>
+    `<button type="button" class="hw-chip${picked.has(g) ? " active" : ""}" data-g="${escHtml(g)}">${escHtml(((window._accessGroups || {})[g] || {}).name || g)}</button>`).join("")
+    || '<span class="hint">No access groups yet: create one first.</span>';
+  host.querySelectorAll(".hw-chip").forEach(b => b.onclick = () => b.classList.toggle("active"));
+}
+
+function _ssoRenderUsers() {
+  const host = $("#sso-users");
+  if (!host) return;
+  const orphans = _ssoUsers.filter(u => u.orphan).length;
+  if (!_ssoUsers.length) { host.innerHTML = '<p class="hint sso-empty">Nobody has signed in through a provider yet.</p>'; return; }
+  const gname = (g) => ((window._accessGroups || {})[g] || {}).name || g;
+  host.innerHTML = (orphans ? `<div class="sso-orphans"><i class="fa-solid fa-triangle-exclamation"></i> ${orphans} ${orphans === 1 ? "person signed" : "people signed"} in through a provider that was removed. <button type="button" class="small danger" id="sso-cleanup">Remove them</button></div>` : "")
+    + _ssoUsers.map(u => `<div class="sso-user${u.disabled ? " off" : ""}">
+      <i class="${_ssoIcon(u)} sso-prov-icon" title="${escHtml(u.provider_label)}"></i>
+      <div class="sso-user-main">
+        <div><b>${escHtml(u.email || u.name)}</b>
+          ${u.admin ? '<span class="sso-pill ok">admin</span>' : ""}
+          ${u.pending ? '<span class="sso-pill warn">invited</span>' : ""}
+          ${u.disabled ? '<span class="sso-pill bad">turned off</span>' : ""}
+          ${u.orphan ? '<span class="sso-pill bad">provider removed</span>' : ""}</div>
+        <small>${escHtml(u.provider_label)} · ${u.pending ? "has not signed in yet" : `last sign-in ${_ssoAgo(u.last_login)}`}
+          · groups: ${(u.groups || []).length ? u.groups.map(g => escHtml(gname(g))).join(", ") : "none"}
+          ${(u.provider_groups || []).length ? ` · at the provider: ${u.provider_groups.slice(0, 6).map(escHtml).join(", ")}${u.provider_groups.length > 6 ? "…" : ""}` : ""}</small>
+      </div>
+      <button type="button" class="hw-chip sso-chip${u.groups_locked ? " active" : ""}" data-sso-lock="${escHtml(u.id)}" title="${u.groups_locked ? "Groups and admin are set here: the provider does not change them. Click to follow the provider again." : "Groups follow the provider at every sign-in. Click to keep them as they are now."}"><i class="fa-solid ${u.groups_locked ? "fa-lock" : "fa-arrows-rotate"}"></i> ${u.groups_locked ? "Set here" : "Follows provider"}</button>
+      <button type="button" class="small" data-sso-edit="${escHtml(u.id)}" data-name="${escHtml(u.name)}" title="Edit this person's key and groups">Edit</button>
+      <button type="button" class="small" data-sso-off="${escHtml(u.id)}" data-off="${u.disabled ? "0" : "1"}">${u.disabled ? "Turn on" : "Turn off"}</button>
+      <button type="button" class="small danger" data-sso-rm="${escHtml(u.id)}" data-name="${escHtml(u.email || u.name)}">Remove</button>
+    </div>`).join("");
+  const upd = async (id, body, msg) => {
+    try {
+      const r = await api("POST", `/api/auth/sso/users/${encodeURIComponent(id)}`, body);
+      _ssoUsers = r.users || _ssoUsers;
+      _ssoRenderUsers();
+      toast(msg + (r.sessions_ended ? ` (${r.sessions_ended} session${r.sessions_ended === 1 ? "" : "s"} ended)` : ""), "ok");
+      loadAccess();
+    } catch (e) { toast(e.message || "change failed", "bad"); }
+  };
+  host.querySelectorAll("[data-sso-lock]").forEach(b => b.onclick = () =>
+    upd(b.dataset.ssoLock, { groups_locked: !b.classList.contains("active") }, b.classList.contains("active") ? "groups follow the provider again" : "groups kept as set here"));
+  host.querySelectorAll("[data-sso-off]").forEach(b => b.onclick = async () => {
+    const off = b.dataset.off === "1";
+    if (off && !(await window.farmConfirm({ title: "Turn off?", body: "They are signed out everywhere and cannot sign in or use their key until you turn them back on.", ok: "Turn off", danger: true }))) return;
+    upd(b.dataset.ssoOff, { disabled: off }, off ? "turned off and signed out" : "turned back on");
+  });
+  host.querySelectorAll("[data-sso-edit]").forEach(b => b.onclick = () => _accessEditKeyFromMask(b.dataset.ssoEdit, b.dataset.name));
+  host.querySelectorAll("[data-sso-rm]").forEach(b => b.onclick = async () => {
+    if (!(await window.farmConfirm({ title: "Remove person?", body: `Remove ${b.dataset.name}? Their key is deleted and they are signed out everywhere. If they can still sign in through a provider, a new key is made for them.`, ok: "Remove", danger: true }))) return;
+    try {
+      const r = await api("DELETE", `/api/auth/sso/users/${encodeURIComponent(b.dataset.ssoRm)}`);
+      _ssoUsers = r.users || [];
+      _ssoRenderUsers();
+      toast("removed and signed out", "ok");
+      loadAccess();
+    } catch (e) { toast(e.message || "remove failed", "bad"); }
+  });
+  const cl = $("#sso-cleanup");
+  if (cl) cl.onclick = async () => {
+    try {
+      const r = await api("POST", "/api/auth/sso/users/cleanup");
+      _ssoUsers = r.users || [];
+      _ssoRenderUsers();
+      toast(`removed ${r.removed}`, "ok");
+      loadAccess();
+    } catch (e) { toast(e.message || "clean-up failed", "bad"); }
+  };
+}
+
+on("#sso-inv-admin", "click", (e) => _ssoChipSet(e.currentTarget, !e.currentTarget.classList.contains("active")));
+on("#sso-inv-add", "click", async () => {
+  const email = String($("#sso-inv-email")?.value || "").trim();
+  if (!email) { toast("enter their email", "bad"); return; }
+  const groups = [...document.querySelectorAll("#sso-inv-groups .hw-chip.active")].map(b => b.dataset.g);
+  try {
+    const r = await api("POST", "/api/auth/sso/users", { email, provider: $("#sso-inv-provider")?.dataset.value || "*",
+      groups, admin: $("#sso-inv-admin")?.classList.contains("active") });
+    _ssoUsers = r.users || [];
+    _ssoRenderUsers();
+    $("#sso-inv-email").value = "";
+    document.querySelectorAll("#sso-inv-groups .hw-chip.active").forEach(b => b.classList.remove("active"));
+    _ssoChipSet($("#sso-inv-admin"), false);
+    toast(`${email} added: their entry is tied to them at their first sign-in`, "ok");
+    loadAccess();
+  } catch (e) { toast(e.message || "could not add", "bad"); }
+});
+
+// ---- group editor: members from single sign-on ----
+let _accGroupSso = { links: [], emails: [], domains: [] };
+
+function _accGroupSsoLoad(rules) {
+  const sec = $("#acc-group-sso-sec");
+  if (!sec) return;
+  sec.hidden = !accessGroupMode || !_ssoCfg;
+  if (sec.hidden) return;
+  _accGroupSso = { links: [...((rules || {}).links || [])], emails: [...((rules || {}).emails || [])],
+    domains: [...((rules || {}).domains || [])] };
+  $("#acc-group-sso-emails").value = _accGroupSso.emails.join(", ");
+  $("#acc-group-sso-domains").value = _accGroupSso.domains.join(", ");
+  const wrap = $("#acc-group-sso-provider-wrap");
+  const provs = (_ssoCfg.providers || []).filter(p => !p._new);
+  wrap.innerHTML = _ssoPick("", [...provs.map(p => [p.id, p.label || p.id, _ssoIcon(p)]), ["*", "Any provider", "fa-solid fa-globe"]],
+    provs.length ? provs[0].id : "*", "acc-group-sso-provider");
+  _ssoPickWire(wrap, _accGroupSsoKnown);
+  _accGroupSsoKnown();
+  _accGroupSsoRender();
+  $("#acc-group-sso-hint").textContent = (_ssoCfg.providers || []).length
+    ? (_ssoCfg.enabled ? "" : "Single sign-on is turned off: these links apply once it is on.")
+    : "Add a provider under Single sign-on first; emails and domains work with any provider.";
+}
+function _accGroupSsoKnown() {
+  const pid = $("#acc-group-sso-provider")?.dataset.value || "*";
+  const known = (_ssoCfg && _ssoCfg.known_groups) || {};
+  const names = pid === "*" ? [...new Set(Object.values(known).flat())] : (known[pid] || []);
+  $("#acc-group-sso-known").innerHTML = names.sort().map(n => `<option value="${escHtml(n)}"></option>`).join("");
+}
+function _accGroupSsoRender() {
+  const host = $("#acc-group-sso-links");
+  const label = (pid) => pid === "*" ? "any provider" : ((_ssoCfg.providers || []).find(p => p.id === pid) || {}).label || pid;
+  host.innerHTML = _accGroupSso.links.length ? _accGroupSso.links.map((l, i) => {
+    const [pid, ...rest] = l.split(":");
+    return `<span class="hw-chip sso-tag active"><i class="${_ssoIcon({ id: pid })}"></i> ${escHtml(rest.join(":"))} <small>${escHtml(label(pid))}</small>
+      <button type="button" class="sso-x" data-link-rm="${i}" aria-label="Remove link"><i class="fa-solid fa-xmark"></i></button></span>`;
+  }).join("") : '<span class="hint">No provider groups linked.</span>';
+  host.querySelectorAll("[data-link-rm]").forEach(b => b.onclick = () => { _accGroupSso.links.splice(Number(b.dataset.linkRm), 1); _accGroupSsoRender(); });
+}
+on("#acc-group-sso-add", "click", () => {
+  const g = String($("#acc-group-sso-group")?.value || "").trim();
+  if (!g) { toast("type the provider group or org/team", "bad"); return; }
+  const link = `${$("#acc-group-sso-provider")?.dataset.value || "*"}:${g}`;
+  if (!_accGroupSso.links.includes(link)) _accGroupSso.links.push(link);
+  $("#acc-group-sso-group").value = "";
+  _accGroupSsoRender();
+});
+on("#acc-group-sso-group", "keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#acc-group-sso-add").click(); } });
+// the group's sso block to save, or undefined when the section is not shown (the server keeps the old one)
+function _accGroupSsoCollect() {
+  const sec = $("#acc-group-sso-sec");
+  if (!sec || sec.hidden) return undefined;
+  return { links: _accGroupSso.links, emails: _ssoSplit($("#acc-group-sso-emails").value),
+    domains: _ssoSplit($("#acc-group-sso-domains").value) };
+}
 
 let accessAllModels = [];
 let accessMcpServers = [];
@@ -1741,6 +2038,7 @@ function accessLoadIntoEditor(k) {
   }
   if (isGroup && $("#acc-group-id")) $("#acc-group-id").value = k.id || "";
   _accGroupIdManual = !!(isGroup && k.id);
+  _accGroupSsoLoad(isGroup ? k.sso : null);
   $("#acc-vw-name").value = k.name || "";
   const groupsEl = $("#acc-key-groups");
   if (groupsEl) {
@@ -1840,12 +2138,13 @@ function _accShowStep(step) {
   const show = {
     basic: ["#acc-basic-fields"],
     apps: ["#acc-apps-card"],
-    models: ["#acc-models-card"],
+    models: ["#acc-models-card", "#acc-harness-card"],
     tools: ["#acc-mcp-card", "#acc-skills-card", "#acc-agents-card",
             "#acc-prompts-card", "#acc-plugins-card"],
     memory: ["#acc-memory-card"],
   }[_accStep];
   const all = ["#acc-basic-fields", "#acc-apps-card", "#acc-models-card",
+    "#acc-harness-card",
     "#acc-mcp-card", "#acc-skills-card", "#acc-agents-card",
     "#acc-prompts-card", "#acc-plugins-card", "#acc-memory-card"];
   all.forEach((sel) => { const el = $(sel); if (el) el.hidden = true; });
@@ -2125,13 +2424,24 @@ async function _accessRevokeKey(mask, name) {
 }
 
 function _accessKeyRow(k) {
-  return `<div class="server-chip" style="display:flex; gap:8px; align-items:center; margin:6px 0">
-    <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
-    <span class="chip-sub">${escHtml(k.token_masked)} · ${(k.models || []).length ? (k.models.length + " model grants") : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b></span>
+  const s = k.sso;
+  const ssoBadge = s ? ` <span class="sso-pill ${s.pending ? "warn" : "ok"}" title="${escHtml(`signs in with ${s.provider_label}${s.groups_locked ? "; groups set here" : "; groups follow the provider"}`)}"><i class="${_ssoIcon(s)}"></i> ${s.pending ? "invited" : "SSO"}</span>` : "";
+  return `<div class="server-chip${k.disabled ? " sso-key-off" : ""}" style="display:flex; gap:8px; align-items:center; margin:6px 0">
+    <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}${ssoBadge}${k.disabled ? ' <span class="sso-pill bad">turned off</span>' : ""}</span>
+    <span class="chip-sub">${escHtml(k.token_masked)} · ${(k.models || []).length ? (k.models.length + " model grants") : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b>${s && !s.pending ? ` · last sign-in ${_ssoAgo(s.last_login)}` : ""}</span>
     <span style="flex:1"></span>
     <button class="small" data-key-edit="${escHtml(k.token_masked)}" data-key-name="${escHtml(k.name)}">Edit</button>
     <button class="small danger" data-key-revoke="${escHtml(k.token_masked)}" data-key-name="${escHtml(k.name)}">Revoke</button>
   </div>`;
+}
+
+// one line under a group's name: who joins it through single sign-on
+function _accGroupSsoSummary(g) {
+  const r = (g.grants || {}).sso || {};
+  const parts = [...(r.links || []).map(l => { const [pid, ...n] = l.split(":"); return `${n.join(":")} (${pid === "*" ? "any provider" : pid})`; }),
+    ...(r.domains || []).map(d => "@" + d), ...(r.emails || [])];
+  if (!parts.length) return "";
+  return `<div class="sso-group-line"><i class="fa-solid fa-id-badge"></i> single sign-on: ${escHtml(parts.slice(0, 6).join(", "))}${parts.length > 6 ? ` and ${parts.length - 6} more` : ""}</div>`;
 }
 
 async function loadAccessGroups() {
@@ -2146,7 +2456,7 @@ async function loadAccessGroups() {
         const members = keys.filter(k => (k.groups || []).includes(g.id));
         return `<div class="card" style="margin:8px 0; padding:12px">
           <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap">
-            <div style="flex:1"><b>${escHtml(g.name || g.id)}</b> <span class="hint">${escHtml(g.id)} · ${members.length} member${members.length === 1 ? "" : "s"}</span></div>
+            <div style="flex:1"><b>${escHtml(g.name || g.id)}</b> <span class="hint">${escHtml(g.id)} · ${members.length} member${members.length === 1 ? "" : "s"}</span>${_accGroupSsoSummary(g)}</div>
             <button class="small" data-group-add-key="${escHtml(g.id)}">New key here</button>
             <button class="small" data-group-edit="${escHtml(g.id)}">Edit group</button>
             <button class="small danger" data-group-delete="${escHtml(g.id)}">Delete</button>
@@ -2245,11 +2555,12 @@ on("#acc-key-generate", "click", async () => {
       harness_backends: $("#acc-harness-restrict")?.value === "true" ? [...accessHarnessSel] : null,
       prompts: $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null,
       plugins: $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null,
-      memory_pools: $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"],
       memory_scopes: String($("#acc-key-scopes")?.value || "").split(/[\s,]+/).filter(Boolean),
       admin: $("#acc-key-admin")?.value === "true",
       limits,
     };
+    const ssoRules = _accGroupSsoCollect();
+    if (ssoRules !== undefined) grants.sso = ssoRules;
     try {
       await api("POST", "/api/views/groups/" + encodeURIComponent(gid), grants);
       toast("group saved", "ok");
@@ -2273,16 +2584,15 @@ on("#acc-key-generate", "click", async () => {
   const harnessBackendsSel = $("#acc-harness-restrict")?.value === "true" ? [...accessHarnessSel] : null;
   const plugins = $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null;
   const promptsSel = $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null;
-  const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
   const memory_scopes = String($("#acc-key-scopes")?.value || "").split(/[\s,]+/).filter(Boolean);
   const groups = String($("#acc-key-groups")?.value || "").split(/[\s,]+/).filter(Boolean);
   const appGrants = _collectAppGrants();
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
       const loginUser = String($("#acc-web-username")?.value || "").trim();
       const loginPass = String($("#acc-web-password")?.value || "");
       let loginMsg = "";
@@ -5356,11 +5666,21 @@ async function refreshMoGroups(selected) {
   if (selected && !groups.find(g=>g.name===selected)) sel.value = "";
 }
 
+// open a saved model in the editor from the farm's CURRENT copy, never the page's cached list (a Tune or another
+// editor may have saved since the list loaded; editing the cached copy would write the old values back)
+async function openModelEditor(m) {
+  let fresh = null;
+  try { fresh = await api("GET", `/api/models/${encodeURIComponent(m.model_id)}`); } catch (_) {}
+  modelFormLoad(fresh || m, true);
+}
+
+let _moLoadedUpdated = "";
 function modelFormLoad(m, isEdit) {
   // isEdit=true only for a SAVED model via table Edit/row click. Scan fills
   // and fresh forms are new machines even with a suggested id — conflating
   // the two would hide the wizard (same bug class as the machines wizard).
   const editing = isEdit ?? Boolean(m.model_id);
+  _moLoadedUpdated = editing ? String(m.updated || "") : "";
   $("#model-original-id").value = editing ? (m.model_id || "") : "";
   $("#mo-id").value = m.model_id || "";
   $("#mo-name").value = m.name || "";
@@ -5703,11 +6023,13 @@ function variantModalNext(){
   }
   variantModalShow(step + 1);
 }
-async function variantModalSave(){
+// keepOpen: only put the editor's fields into the config's card (Tune uses it); returns false on a bad field
+async function variantModalSave(keepOpen = false){
   const modal = $("#variant-modal");
-  if (!modal || !variantModalCard) return;
+  if (!modal || !variantModalCard) return false;
+  keepOpen = keepOpen === true;
   const label = modal.querySelector(".v-label").value.trim();
-  if (!label) { toast("Label is required", "bad"); return; }
+  if (!label) { toast("Label is required", "bad"); return false; }
   const hwContainer = $("#variant-modal-hw");
   const selectedHardware = hwContainer?._selectedHardware || new Set();
   const deviceOrder = Array.from(selectedHardware).join(",");
@@ -5743,7 +6065,7 @@ async function variantModalSave(){
   const vLbMax = Math.max(1, parseInt(modal.querySelector(".v-lb-max")?.value, 10) || 1);
   if (vLb && !deviceOrder) {
     toast("Load balancing needs hardware on at least one machine", "bad");
-    return;
+    return false;
   }
   const vCtx = modal.querySelector(".v-ctx").value.trim() || "";
   const vFlash = modal.querySelector(".v-flash").checked || false;
@@ -5804,6 +6126,7 @@ async function variantModalSave(){
     lb_max_inflight: vLb ? vLbMax : null
   };
   refreshVariantSummary(variantModalCard);
+  if (keepOpen) return true;
   closeVariantModal();
   // Saving an additional config persists the WHOLE model (primary + every
   // variant) immediately — no second "Save model" click required.
@@ -5907,7 +6230,21 @@ on("#variant-modal .vwiz-back", "click", () => {
   if (modal && (modal._vstep || 1) > 1) variantModalShow((modal._vstep || 1) - 1);
 });
 on("#variant-modal .vwiz-next", "click", variantModalNext);
-on("#variant-modal-save", "click", variantModalSave);
+on("#variant-modal-save", "click", () => variantModalSave());
+on("#variant-modal-tune", "click", (e) => variantModalTune(e.currentTarget));
+
+// Tune inside the config editor: tunes this config as the editor shows it (nothing saved), then fills the
+// editor's fields with the result; the user reviews them and presses Save config
+async function variantModalTune(btn) {
+  const card = variantModalCard;
+  if (!card || !(await variantModalSave(true))) return;
+  const label = ((card._data || {}).label || "").trim();
+  const data = await saveModelForm(btn, true, true);  // the whole form as it is, not saved
+  if (!data) return;
+  const mid = ($("#model-original-id")?.value || "").trim() || data.model_id;
+  if (!mid) { toast("save the model once before tuning one of its configs", "bad"); return; }
+  tuneStart(mid, null, Object.assign({}, data, { model_id: mid }), label);
+}
 document.querySelector("#variant-modal .v-tensor-mode")?.addEventListener("change", syncVariantModalChips);
 document.querySelectorAll("#variant-modal .v-chips-tensor-mode .hw-chip").forEach(b => {
   b.addEventListener("click", () => {
@@ -6413,6 +6750,7 @@ async function saveModelForm(btn, skipArm = false, collectOnly = false) {
     data.custom = null;
   }
   if (collectOnly) { btn.disabled = false; btn.textContent = origLabel; return data; }
+  if (isEdit && _moLoadedUpdated) data.loaded_updated = _moLoadedUpdated;
   let ok = false;
   try {
     const saved = await api("POST", "/api/models", data);
@@ -6583,7 +6921,7 @@ async function loadModels() {
         selectedModelId = m.model_id;
         body.querySelectorAll(".scan-model").forEach(r =>
           r.classList.toggle("row-selected", r.dataset.modelId === m.model_id));
-        modelFormLoad(m, true);
+        openModelEditor(m);
       };
       tr.querySelector('[data-act="check"]').onclick = (e) => testModel(m.model_id, e.currentTarget);
       const tuneBtn = tr.querySelector('[data-act="tune"]');
@@ -6636,7 +6974,7 @@ async function loadModels() {
         selectedModelId = (selectedModelId === m.model_id) ? null : m.model_id;
         body.querySelectorAll(".scan-model").forEach(r =>
           r.classList.toggle("row-selected", r.dataset.modelId === selectedModelId));
-        if (selectedModelId) modelFormLoad(m, true);
+        if (selectedModelId) openModelEditor(m);
       });
       archBody.appendChild(tr);
       if (modelIconCache[m.model_id] === undefined) pendingIcons.push({key: m.model_id});
@@ -6800,6 +7138,12 @@ function applyTuneToVariant(label, apply) {
   if (!card) { toast(`config '${label}' is not in the open form: its tune result was not applied`, "bad", 12000); return false; }
   card._data = Object.assign({}, card._data, apply);
   refreshVariantSummary(card);
+  // the config's editor is open on this card: show the result in its fields
+  if (variantModalCard === card && !$("#variant-modal")?.classList.contains("hidden")) {
+    const step = $("#variant-modal")._vstep || 1;
+    openVariantModal(card);
+    variantModalShow(step);  // stay on the page the user was looking at
+  }
   return true;
 }
 
@@ -6870,7 +7214,7 @@ function tuneFollow(modelId, formModel, t0, opts = {}) {
           }
           if (opts.variant) {
             if (applyTuneToVariant(opts.variant, s.winner.apply))
-              toast(`Tune result is in config '${opts.variant}' of ${baseId}: review it, then Save to keep it`, "ok", 12000);
+              toast(`Tune result is in config '${opts.variant}' of ${baseId}: review it, then Save config to keep it`, "ok", 12000);
           } else {
             applyTuneToForm(formModel, s.winner.apply);
             toast(`Tune result is in the form for ${modelId}: review it, then Save to keep it`, "ok", 12000);
@@ -6878,8 +7222,9 @@ function tuneFollow(modelId, formModel, t0, opts = {}) {
         } else if (s.ok && s.winner) {
           toast(s.winner.engine === "cascade" ? `Tuned ${title} (Cascade): ${s.winner.summary}`
             : `Tuned ${title}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
-          // a config tune saved on disk: reload the open editor from disk, so a later Save does not write the
-          // pre-tune values back over the result
+          // the tune saved on disk: refresh the cached model list (Edit opens fresh anyway) ...
+          try { loadModels(); } catch (_) {}
+          // ... and reload an open editor from disk, so a later Save does not write the pre-tune values back
           if (opts.variant && ($("#model-original-id")?.value || $("#mo-id")?.value || "").trim() === baseId) {
             try {
               const all = await api("GET", "/api/models");
@@ -7970,7 +8315,6 @@ async function setupCreateRecommendedAccess() {
       skills: ["*"],
       prompts: ["*"],
       plugins: ["*"],
-      memory_pools: ["*"],
       terminal: true,
       limits: {},
     });
@@ -18964,6 +19308,13 @@ async function loadMemoryHub() {
       note: brainOk ? "Manage in Harness → Settings → Memory."
         : "The file store is local; the brain API isn't loaded on this process."
     }));
+    cards.push(_memHubCard({
+      open: "search", icon: "magnifying-glass", title: "Memory Search", desc: "Find, read, download, delete",
+      status: "ready", tone: "ok",
+      chips: ["Brain"].concat(obsAllowed ? ["Notes"] : []).concat(nCols ? [nCols + " collection(s)"] : []),
+      note: acc.admin ? "Search all memories or one collection; Unrestricted admins see everyone's."
+        : "Search all of your memories or one collection."
+    }));
     if (accQ || accO) cards.push(_memHubCard({
       open: "viz", icon: "share-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
       status: hasSrc ? "ready" : "no sources",
@@ -18996,7 +19347,171 @@ function openMemoryPanel(id) {
   if (id === "rag") loadRagProviders();
   if (id === "graph") loadMemoryGraph();
   if (id === "viz") loadVizCollections();
+  if (id === "search") memSearchOpen();
 }
+
+/* ---------- Memory Search: list + item modal (download / delete) ---------- */
+let _memSearchSource = "all";
+let _memSearchSeq = 0;
+let _memItem = null;
+const _MEM_ICONS = { brain: "fa-brain", notes: "fa-file-lines", document: "fa-file-invoice", point: "fa-circle-dot" };
+
+function _memItemIcon(it) {
+  if (it.source === "brain") return _MEM_ICONS.brain;
+  if (it.source === "notes") return _MEM_ICONS.notes;
+  return _MEM_ICONS[it.kind] || "fa-database";
+}
+
+function _memWhen(ts) {
+  if (!ts) return "";
+  try { return new Date(ts * 1000).toLocaleDateString(); } catch (_) { return ""; }
+}
+
+async function memSearchOpen() {
+  const host = $("#mem-search-sources");
+  if (host && !host._loaded) {
+    host._loaded = true;
+    try {
+      const d = await api("GET", "/api/addons/memory/sources");
+      const scope = $("#mem-search-scope");
+      if (scope) {
+        scope.textContent = d.everyone ? "everyone's memory" : "your memory";
+        scope.title = d.everyone ? "Admin with Unrestricted on: results from every person"
+          : "Only your own brain, notes and collections";
+      }
+      host.innerHTML = (d.sources || []).map(src => {
+        const icon = src.id === "all" ? "fa-layer-group" : src.id === "brain" ? "fa-brain"
+          : src.id === "notes" ? "fa-file-lines" : "fa-database";
+        return `<button type="button" class="hw-chip${src.id === _memSearchSource ? " active" : ""}" data-mem-src="${escHtml(src.id)}"><i class="fa-solid ${icon}"></i> ${escHtml(src.label)}</button>`;
+      }).join("");
+      host.querySelectorAll("[data-mem-src]").forEach(b => b.addEventListener("click", () => {
+        _memSearchSource = b.dataset.memSrc;
+        host.querySelectorAll("[data-mem-src]").forEach(x => x.classList.toggle("active", x === b));
+        memSearchRun();
+      }));
+    } catch (e) { host.innerHTML = `<span class="hint">${escHtml(_friendlyError(e))}</span>`; }
+  }
+  memSearchRun();
+  setTimeout(() => $("#mem-search-q")?.focus(), 50);
+}
+
+async function memSearchRun() {
+  const list = $("#mem-search-results"), meta = $("#mem-search-meta");
+  if (!list) return;
+  const q = ($("#mem-search-q")?.value || "").trim();
+  const seq = ++_memSearchSeq;
+  if (meta) meta.textContent = q ? "Searching…" : "Loading newest…";
+  try {
+    const d = await api("GET", "/api/addons/memory/search?" + new URLSearchParams(
+      { q, source: _memSearchSource, limit: "100" }).toString());
+    if (seq !== _memSearchSeq) return;
+    const items = d.items || [];
+    if (meta) meta.textContent = items.length
+      ? `${items.length}${d.total > items.length ? " of " + d.total : ""} result${items.length === 1 ? "" : "s"}${q ? ` for “${q}”` : " (newest first)"}`
+      : (q ? `Nothing found for “${q}”.` : "No memories yet.");
+    list.innerHTML = items.map(it => {
+      const tags = [`<span class="mem-tag">${escHtml(it.source_label || it.source)}</span>`];
+      if (it.kind && it.kind !== "note") tags.push(`<span class="mem-tag">${escHtml(it.kind)}</span>`);
+      if (it.chunks > 1) tags.push(`<span class="mem-tag">${it.chunks} chunks</span>`);
+      if (d.everyone && it.person) tags.push(`<span class="mem-tag who"><i class="fa-solid fa-user"></i> ${escHtml(it.person)}</span>`);
+      const when = _memWhen(it.created);
+      if (when) tags.push(`<span class="mem-tag">${escHtml(when)}</span>`);
+      return `<div class="mem-result" tabindex="0" role="button" data-mem-id="${escHtml(it.id)}">
+        <div class="mem-r-icon"><i class="fa-solid ${_memItemIcon(it)}"></i></div>
+        <div class="mem-r-body"><div class="mem-r-title">${escHtml(it.title || it.id)}</div>
+          <div class="mem-r-snip">${escHtml(it.snippet || "")}</div>
+          <div class="mem-r-tags">${tags.join("")}</div></div></div>`;
+    }).join("");
+    list.querySelectorAll("[data-mem-id]").forEach(el => {
+      const open = () => memItemOpen(el.dataset.memId);
+      el.addEventListener("click", open);
+      el.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
+    });
+  } catch (e) {
+    if (seq !== _memSearchSeq) return;
+    if (meta) meta.textContent = "";
+    list.innerHTML = `<span class="hint">${escHtml(_friendlyError(e))}</span>`;
+  }
+}
+
+on("#mem-search-form", "submit", ev => { ev.preventDefault(); memSearchRun(); });
+
+function memItemClose() {
+  const m = $("#mem-item-modal");
+  if (m) { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }
+  _memItem = null;
+}
+
+async function memItemOpen(id) {
+  const m = $("#mem-item-modal");
+  if (!m) return;
+  _memItem = null;
+  $("#mem-item-title").innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading…';
+  $("#mem-item-meta").innerHTML = "";
+  $("#mem-item-text").textContent = "";
+  $("#mem-item-note").textContent = "";
+  m.classList.remove("hidden"); m.setAttribute("aria-hidden", "false");
+  try {
+    const it = await api("GET", "/api/addons/memory/item?id=" + encodeURIComponent(id));
+    _memItem = it;
+    const icon = it.source === "brain" ? _MEM_ICONS.brain : it.source === "notes" ? _MEM_ICONS.notes
+      : (_MEM_ICONS[it.kind] || "fa-database");
+    $("#mem-item-title").innerHTML = `<i class="fa-solid ${icon}"></i> ${escHtml(it.title || "Memory")}`;
+    const meta = it.meta || {};
+    const tags = [`<span class="mem-tag">${escHtml(it.source === "brain" ? "Harness brain" : it.source === "notes" ? "Obsidian note" : (meta.collection || it.source))}</span>`];
+    if (it.person) tags.push(`<span class="mem-tag who"><i class="fa-solid fa-user"></i> ${escHtml(it.person)}</span>`);
+    if (meta.chunks) tags.push(`<span class="mem-tag">${meta.chunks} chunks spliced</span>`);
+    if (meta.source && it.source !== "brain") tags.push(`<span class="mem-tag">${escHtml(meta.source)}</span>`);
+    if (meta.path) tags.push(`<span class="mem-tag">${escHtml(meta.path)}</span>`);
+    if (meta.scope) tags.push(`<span class="mem-tag">${escHtml(meta.scope)}</span>`);
+    const when = _memWhen(meta.created || meta.modified);
+    if (when) tags.push(`<span class="mem-tag">${escHtml(when)}</span>`);
+    $("#mem-item-meta").innerHTML = tags.join("");
+    const textEl = $("#mem-item-text");
+    if (it.source === "notes" && typeof renderMarkdown === "function") {
+      textEl.classList.add("md"); textEl.innerHTML = renderMarkdown(it.text || "");
+    } else {
+      textEl.classList.remove("md"); textEl.textContent = it.text || "";
+    }
+    $("#mem-item-note").textContent = it.kind === "document"
+      ? "Download saves the whole document; Delete removes all of its chunks." : "";
+  } catch (e) {
+    $("#mem-item-title").innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Could not open';
+    $("#mem-item-text").textContent = _friendlyError(e);
+  }
+}
+
+on("#mem-item-close", "click", memItemClose);
+on("#mem-item-backdrop", "click", memItemClose);
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && !$("#mem-item-modal")?.classList.contains("hidden")) memItemClose();
+});
+
+on("#mem-item-download", "click", () => {
+  const it = _memItem;
+  if (!it) return;
+  const blob = new Blob([it.text || ""], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = it.filename || "memory.txt";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+
+on("#mem-item-delete", "click", async () => {
+  const it = _memItem;
+  if (!it) return;
+  const what = it.kind === "document"
+    ? `the whole document “${it.title}” (${(it.meta || {}).chunks || "all"} chunks)`
+    : `“${it.title}”`;
+  if (!(await uiConfirm(`Delete ${what}${it.person ? ` from ${it.person}'s memory` : ""}? This cannot be undone.`, "Delete"))) return;
+  try {
+    const r = await api("DELETE", "/api/addons/memory/item?id=" + encodeURIComponent(it.id));
+    toast(`Deleted${r.deleted > 1 ? ` ${r.deleted} chunks` : ""}`, "ok");
+    memItemClose();
+    memSearchRun();
+  } catch (e) { toast(_friendlyError(e), "bad"); }
+});
 
 function _memCanvas(canvas) {
   const dpr = window.devicePixelRatio || 1;
@@ -29790,7 +30305,7 @@ document.addEventListener("click", function (e) {
     { id: "addons-plugins", cat: "Addons", title: "Plugins catalog", icon: "fa-plug-circle-bolt", gate: "addons-plugins", search: "plugins catalog opencode desktop plugins install grants",
       body: `<p>Farm-managed plugin catalog for desktop companions (OpenCode-style packages work without OpenCode installed). Plugin tools go through the desktop permission policy.</p>` },
     { id: "addons-memory", cat: "Addons", title: "Memory addon", icon: "fa-brain", gate: "addons-rag", search: "memory qdrant obsidian raft brain visualizer collections pools",
-      body: `<p>The RAG/memory stack: Docker-managed Qdrant, Obsidian graph, and the live Points/Brain visualizer. Access is per-key via memory pools.</p>` },
+      body: `<p>The RAG/memory stack: Docker-managed Qdrant, Obsidian graph, and the live Points/Brain visualizer. Memory is per person: everyone has their own brain, collections and vault space.</p>` },
     { id: "addons-terminal", cat: "Addons", title: "Terminals", icon: "fa-terminal", gate: "addons-terminal", search: "terminal open terminal sandbox docker per user artifacts egress",
       body: `<p>Per-user Open Terminal sandbox (Docker-managed), plus the admin Agent PTY. Workspace separation is per-user; set an egress allowlist if needed.</p>` },
     /* ---------------- Admin ---------------- */

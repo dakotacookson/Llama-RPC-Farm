@@ -893,7 +893,7 @@ class IpGateMiddleware:
             # (restrict_if_foreign) is layered on top of it, not a substitute.
             if (scope.get("type") in ("http", "websocket")
                     and access.path_needs_auth(scope.get("path", ""))
-                    and not authed and not access.first_run()):
+                    and not authed and not access.first_run_open(scope)):
                 await _deny_unauthenticated(scope, receive, send)
                 return
             # Performance mode closes the visualizer/logs streams for every

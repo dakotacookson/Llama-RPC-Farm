@@ -2496,6 +2496,11 @@ def remote_local_agent_payload(model_cfg, master, remote_port, state_key=None):
             i += 1
         args = out
         env.update({k: str(v) for k, v in (plan.get("main_env") or {}).items()})
+    # the server requires the farm's model-server key; the payload file holds only a placeholder,
+    # which the start script fills in from the 0600 secrets sidecar as it sends (see swap_manager)
+    if not any(a == "--api-key" or str(a).startswith(("--api-key=", "--api-key-file")) for a in args):
+        import swap_manager
+        env.setdefault("LLAMA_API_KEY", swap_manager.UPSTREAM_KEY_PLACEHOLDER)
     payload = {"port": int(remote_port), "args": args, "env": env,
                "state_key": state_key}
     # Send the exact binary the app probed. The agent otherwise re-runs

@@ -40,7 +40,10 @@ see each other's scope, and worker threads spawned inside a scoped
 request inherit it (run_in_threadpool copies context).
 """
 import contextvars
+import hashlib
 import os
+import re
+import time
 import secrets
 
 from runtime_paths import data_dir
@@ -300,9 +303,6 @@ def _merge_group_grants(ent: dict, groups: dict) -> dict:
     for g in group_defs:
         if "mcp_destructive" in g and "mcp_destructive" not in out:
             out["mcp_destructive"] = bool(g.get("mcp_destructive"))
-        if "memory_pools" in g and not out.get("memory_pools"):
-            vals = _as_list(g.get("memory_pools"))
-            out["memory_pools"] = ["*"] if vals is None or "*" in (vals or []) else vals
         if "memory_scopes" in g and not out.get("memory_scopes"):
             vals = _as_list(g.get("memory_scopes"))
             out["memory_scopes"] = (["*"] if vals is None
@@ -316,12 +316,28 @@ def _merge_group_grants(ent: dict, groups: dict) -> dict:
         for field in ("addons", "catalogs", "surfaces"):
             if field in g and field not in out:
                 vals = _as_list(g.get(field))
-                out[field] = None if vals is None or "*" in (vals or []) else vals
+                # "*" stays "*" (everything); absent stays absent, which for
+                # addons/surfaces means nothing (see _feature_set)
+                out[field] = ["*"] if vals is None or "*" in (vals or []) else vals
         if isinstance(g.get("limits"), dict) and "limits" not in out:
             out["limits"] = dict(g["limits"])
         if "harness_backend_default" in g and "harness_backend_default" not in out:
             out["harness_backend_default"] = str(g.get("harness_backend_default") or "")
     return out
+
+def _feature_set(ent: dict, field: str, ids) -> "set | None":
+    """A key's addons or surfaces: None = every one ("*"), else the granted set.
+    A non-admin key that never had the field (and no group giving it) gets none:
+    features are granted, never assumed. Admins see everything regardless."""
+    raw = ent.get(field)
+    if raw is None:
+        return None if ent.get("admin") else set()
+    vals = [raw] if isinstance(raw, str) else list(raw or [])
+    toks = {str(x).strip() for x in vals if str(x).strip()}
+    if "*" in toks:
+        return None
+    return {x for x in toks if x in ids}
+
 
 def access_keys():
     """access_keys: table normalized: {token: {name, models(set),
@@ -389,13 +405,7 @@ def access_keys():
                 harness_backends = [harness_backends]
             harness_backends_set = {str(x).strip()
                                     for x in harness_backends if str(x).strip()}
-        addons = ent.get("addons")
-        if addons is None:
-            addons_set = None
-        else:
-            vals = ([addons] if isinstance(addons, str) else list(addons or []))
-            addons_set = {str(x).strip() for x in vals
-                          if str(x).strip() in ADDON_IDS}
+        addons_set = _feature_set(ent, "addons", ADDON_IDS)
         catalogs = ent.get("catalogs")
         if catalogs is None:
             catalogs_set = None
@@ -403,50 +413,7 @@ def access_keys():
             vals = ([catalogs] if isinstance(catalogs, str) else list(catalogs or []))
             catalogs_set = {str(x).strip() for x in vals
                             if str(x).strip() in CATALOG_IDS}
-        surfaces = ent.get("surfaces")
-        if surfaces is None:
-            surfaces_set = None
-        else:
-            vals = ([surfaces] if isinstance(surfaces, str) else list(surfaces or []))
-            surfaces_set = {str(x).strip() for x in vals
-                            if str(x).strip() in SURFACE_IDS}
-        memory_pools = ent.get("memory_pools")
-        mem = {}
-        mem_all = False
-        if memory_pools is not None:
-            vals = ([memory_pools] if isinstance(memory_pools, str)
-                    else list(memory_pools or []))
-            toks = {str(x).strip() for x in vals if str(x).strip()}
-            if "*" in toks:
-                mem_all = True
-            for pool in toks:
-                if pool == "*":
-                    continue
-                prov, _, name = pool.partition(":")
-                if not name:
-                    continue
-                if prov == "obsidian":
-                    mem["obsidian"] = set(mem.get("obsidian") or []) | {name}
-                else:
-                    mem.setdefault(prov, set()).add(name)
-        else:
-            memory = ent.get("memory")
-            if isinstance(memory, dict):
-                for prov, val in memory.items():
-                    prov = str(prov).strip()
-                    if not prov:
-                        continue
-                    if val is None:
-                        mem[prov] = None
-                        continue
-                    vals = [val] if isinstance(val, str) else list(val or [])
-                    ss = {str(x).strip() for x in vals if str(x).strip()}
-                    mem[prov] = None if "*" in ss else ss
-            qd = ent.get("qdrant")
-            if "qdrant" not in mem and qd is not None:
-                vals = [qd] if isinstance(qd, str) else list(qd or [])
-                ss = {str(x).strip() for x in vals if str(x).strip()}
-                mem["qdrant"] = None if "*" in ss else ss
+        surfaces_set = _feature_set(ent, "surfaces", SURFACE_IDS)
         memory_scopes = ent.get("memory_scopes")
         if memory_scopes is None:
             scopes_out = None
@@ -455,15 +422,12 @@ def access_keys():
                     else list(memory_scopes or []))
             ss = {str(x).strip() for x in vals if str(x).strip()}
             scopes_out = ["*"] if "*" in ss else sorted(ss)
-        if mem_all or any(v is None for v in mem.values()):
-            mem_all = True
-            pools_out = ["*"]
-        else:
-            pools_out = sorted(f"{prov}:{name}"
-                               for prov, vals in mem.items()
-                               for name in (vals or []))
-        qdrant_set = mem.get("qdrant", set())
+        # Memory is per person (memory_spaces): no key is granted anyone
+        # else's collections or vault, so there are no pools to parse.
+        mem, mem_all, pools_out, qdrant_set = {}, False, [], set()
         out[tok] = {"name": str(ent.get("name") or tok),
+                    # a disabled key stays listed (so "keys exist" holds) but no lookup accepts it
+                    "disabled": bool(ent.get("disabled")),
                     "models": models,
                     "mcp_servers": mcp_set,
                     "mcp_tools": mcp_tools,
@@ -601,8 +565,8 @@ def key_record(token: str):
     if not isinstance(raw, dict):
         return None
     ent = raw.get(tok)
-    if not isinstance(ent, dict):
-        return None
+    if not isinstance(ent, dict) or ent.get("disabled"):
+        return None  # unknown, or switched off by an admin: refused everywhere
     out = access_keys().get(tok) or {"name": tok, "models": set(),
                                      "mcp_servers": None, "mcp_tools": None,
                                      "mcp_destructive": True, "skills": None,
@@ -620,6 +584,67 @@ def key_record(token: str):
     out["admin_unrestricted"] = out["unrestricted"]
     out["ui"] = ent.get("ui") if isinstance(ent.get("ui"), dict) else {}
     return out
+
+
+def _fold_name(name) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(name or "").lower())
+
+
+def person_name(request) -> str:
+    """Who this caller is, as a name that never stands for two people: names a
+    per-person sandbox home and memory collection.
+
+    A signed-in user is their login name (logins are unique). A key is its
+    display name only when that name is unambiguous: no other key, and no other
+    person's login, has the same name once case and symbols are folded.
+    Otherwise it is a stable id of its own ("k-" + hash), so two keys both
+    called "dad" never share a home or a memory. "" when there is no key."""
+    try:
+        name = (session_user() or "").strip()
+    except Exception:
+        name = ""
+    if name:
+        return name
+    try:
+        tok = (request_key(request) or request_token_from_scope(request.scope) or "").strip()
+    except Exception:
+        tok = ""
+    rec = current_key_record() or {}
+    name = str(rec.get("name") or "").strip()
+    if not tok:
+        return name
+    hit = _PERSON_CACHE.get(tok)
+    if hit and hit[0] > time.monotonic() and hit[1] == name:
+        return hit[2]
+    out = _person_for_key(tok, name)
+    _PERSON_CACHE[tok] = (time.monotonic() + 30, name, out)
+    return out
+
+
+_PERSON_CACHE: dict = {}
+
+
+def _person_for_key(tok: str, name: str) -> str:
+    own = "k-" + hashlib.sha256(("person:" + tok).encode()).hexdigest()[:12]
+    folded = _fold_name(name)
+    if not folded:
+        return own
+    try:
+        same = [t for t, e in access_keys().items()
+                if _fold_name((e or {}).get("name")) == folded]
+    except Exception:
+        return own
+    if same and same != [tok]:
+        return own
+    try:
+        import secrets_vault
+        for login in secrets_vault.list_web_logins():
+            if _fold_name(login) == folded:
+                if ((secrets_vault.get_web_login(login) or {}).get("key") or "") != tok:
+                    return own
+    except Exception:
+        return own
+    return name
 
 
 def features_for_record(rec: dict) -> dict:
@@ -932,25 +957,17 @@ def request_prompts_allow(request):
 
 
 def request_memory_allow(request, provider):
-    """Collection allowlist for THIS key and provider (qdrant/obsidian/...).
+    """What THIS caller may browse of a memory provider beyond its own space.
 
-    None = all (no key / console / admin / explicit "*"). A set = exact names
-    (empty set = no access; missing provider = no access).
+    None = everything (the local console, or an admin with the Unrestricted
+    chip on: the management view). Otherwise Qdrant is the caller's own
+    collections and other providers nothing more than the caller's own space:
+    memory is never shared between people (memory_spaces).
     """
-    tok = (request_key(request)
-           or request_token_from_scope(request.scope) or "").strip()
-    if not tok:
-        return None
-    rec = key_record(tok)
-    if not rec:
-        return set()
-    if rec.get("admin"):
-        return None
-    if rec.get("memory_all"):
-        return None
-    mem = rec.get("memory") or {}
-    val = mem.get(provider, set())
-    return val
+    import memory_spaces
+    if provider == "qdrant":
+        return memory_spaces.collection_allow(request)
+    return None if memory_spaces.sees_everything(request) else set()
 
 
 def request_qdrant_allow(request):
@@ -1244,6 +1261,29 @@ def first_run() -> bool:
     the create-admin/bootstrap flow must be reachable. Once any key exists
     (a login or bootstrap creates one) the strict gate takes over."""
     return not access_keys()
+
+
+def setup_peer_ok(client) -> bool:
+    """Whether a peer may use the setup window (no key yet): this machine or a
+    private network (LAN, VPN, Tailscale). A farm whose port is reachable from
+    the internet is never claimable from there before its first key exists.
+    `client` is the ASGI scope's client tuple, or a host string."""
+    import ipaddress
+    host = client[0] if isinstance(client, (tuple, list)) and client else client
+    try:
+        ip = ipaddress.ip_address(str(host or "").split("%")[0])
+    except ValueError:
+        # no network address: a unix socket or an in-process transport. A
+        # remote peer always arrives with an IP.
+        return True
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return not ip.is_global
+
+
+def first_run_open(scope) -> bool:
+    """first_run() for this request: the setup window, private peers only."""
+    return first_run() and setup_peer_ok((scope or {}).get("client"))
 
 
 def restrict_scope_from_key(scope, token: str) -> bool:

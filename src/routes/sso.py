@@ -9,6 +9,11 @@ Admin only:
   GET  /api/auth/sso/config          settings (secrets as set/unset flags)
   POST /api/auth/sso/config          validate + save (client secrets to vault)
   POST /api/auth/sso/{id}/test       check discovery and show the redirect URL
+  GET  /api/auth/sso/users           SSO users and invites
+  POST /api/auth/sso/users           invite someone by email before their first sign-in
+  POST /api/auth/sso/users/{masked}  turn off/on, lock groups, set groups
+  DELETE /api/auth/sso/users/{masked}  remove (signs them out everywhere)
+  POST /api/auth/sso/users/cleanup   remove users of providers that were removed
 
 Password login (/api/auth/login) is untouched; SSO only adds a second way
 to obtain the same session cookie.
@@ -70,6 +75,7 @@ async def sso_callback(pid: str, request: Request, code: str = "",
         # consume the state so it cannot be reused, then report
         sso._pop_state(state)
         log.info("sso %s: provider returned error %s", pid, error[:80])
+        sso.record_result(pid, False, "provider", error[:80])
         return _fail("provider")
     try:
         p, ident, nxt = await run_in_threadpool(
@@ -81,7 +87,9 @@ async def sso_callback(pid: str, request: Request, code: str = "",
                                       admin)
     except sso.SSOError as e:
         log.warning("sso %s sign-in refused: %s %s", pid, e.code, e.detail)
+        sso.record_result(pid, False, e.code, e.detail)
         return _fail(e.code)
+    sso.record_result(pid, True)
     if changed:
         try:
             from routes.views import _access_save_autopush
@@ -147,3 +155,86 @@ async def sso_test(pid: str, request: Request):
         out["ok"] = False
         out["checks"].append(f"{sso.ERRORS.get(e.code)} {e.detail}".strip())
     return out
+
+
+def _masked_users():
+    from web_shared import _mask_token
+    out = []
+    for u in sso.users():
+        u = dict(u)
+        u["id"] = _mask_token(u.pop("token"))
+        out.append(u)
+    return out
+
+
+def _token_for(masked):
+    from web_shared import _mask_token
+    for u in sso.users():
+        if _mask_token(u["token"]) == masked:
+            return u["token"]
+    raise HTTPException(404, "no such single sign-on user")
+
+
+def _changed():
+    try:
+        from routes.views import _access_save_autopush
+        _access_save_autopush()
+    except Exception:
+        pass
+
+
+@router.get("/api/auth/sso/users")
+async def sso_users(request: Request):
+    _require_admin(request)
+    return {"users": await run_in_threadpool(_masked_users),
+            "groups": sorted(access.access_groups().keys())}
+
+
+@router.post("/api/auth/sso/users")
+async def sso_invite(body: dict, request: Request):
+    _require_admin(request)
+    try:
+        await run_in_threadpool(
+            sso.invite, body.get("email"), body.get("provider") or "*", body.get("groups") or [],
+            bool(body.get("admin")), body.get("groups_locked", True) is not False)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _changed()
+    return {"ok": True, "users": await run_in_threadpool(_masked_users)}
+
+
+@router.post("/api/auth/sso/users/cleanup")
+async def sso_cleanup(request: Request):
+    _require_admin(request)
+    out = await run_in_threadpool(lambda: sso.remove_users(sso.orphan_tokens()))
+    if out["removed"]:
+        _changed()
+    return dict(out, users=await run_in_threadpool(_masked_users))
+
+
+@router.post("/api/auth/sso/users/{masked}")
+async def sso_user_update(masked: str, body: dict, request: Request):
+    _require_admin(request)
+    tok = await run_in_threadpool(_token_for, masked)
+    if body.get("disabled") and tok == (access.request_token_from_scope(request.scope) or ""):
+        raise HTTPException(400, "you cannot turn off the account you are signed in with")
+    try:
+        out = await run_in_threadpool(
+            lambda: sso.update_user(tok, disabled=body.get("disabled"),
+                                    groups_locked=body.get("groups_locked"),
+                                    groups=body.get("groups"), admin=body.get("admin")))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _changed()
+    return dict(out, users=await run_in_threadpool(_masked_users))
+
+
+@router.delete("/api/auth/sso/users/{masked}")
+async def sso_user_remove(masked: str, request: Request):
+    _require_admin(request)
+    tok = await run_in_threadpool(_token_for, masked)
+    if tok == (access.request_token_from_scope(request.scope) or ""):
+        raise HTTPException(400, "you cannot remove the account you are signed in with")
+    out = await run_in_threadpool(sso.remove_users, [tok])
+    _changed()
+    return dict(out, users=await run_in_threadpool(_masked_users))

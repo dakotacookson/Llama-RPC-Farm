@@ -82,8 +82,20 @@ def git_root(workspace: str) -> tuple[str, str]:
     return root, _git(root, "rev-parse", "HEAD")
 
 
-def default_collection(root: str) -> str:
-    return "code-" + hashlib.sha1(root.encode("utf-8")).hexdigest()[:12]
+def default_collection(root: str, owner: str = "") -> str:
+    """Per owner: two people indexing the same folder never share an index."""
+    key = (str(owner) + ":" + root) if owner else root
+    return "code-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+def collection_owner(coll: str) -> str:
+    """The owner whose code index this collection is ("" if none)."""
+    coll = str(coll or "")
+    with _LOCK:
+        for owner, ent in _load().items():
+            if str((ent or {}).get("collection") or "") == coll:
+                return str(owner)
+    return ""
 
 
 def git_fingerprint(root: str) -> str:
@@ -249,7 +261,18 @@ async def _index_codebase_locked(owner: str, workspace: str, collection: str,
                                  auto: bool | None = None,
                                  api_key: str = "", full: bool = False) -> dict:
     root, commit = git_root(workspace)
-    coll = str(collection or "").strip() or default_collection(root)
+    prev_entry = active(owner)
+    coll = str(collection or "").strip()
+    if coll:
+        # Never write into (or rebuild) another person's code index.
+        held = collection_owner(coll)
+        if held and held != str(owner or ""):
+            raise ValueError(f"collection '{coll}' belongs to someone else")
+    else:
+        same_root = (os.path.realpath(str(prev_entry.get("root") or ""))
+                     == os.path.realpath(root))
+        coll = (str(prev_entry.get("collection") or "") if same_root else ""
+                ) or default_collection(root, owner)
     files = _code_files(root, max(1, min(int(limit or 800), 3000)))
     if not files:
         raise ValueError("no indexable code files found")

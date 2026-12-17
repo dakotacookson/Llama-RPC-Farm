@@ -641,11 +641,11 @@ anything that runs shell commands:
   `online` while the API only returned `connected`, so the TUI always showed
   companions "offline" even when jobs worked. Keep the alias if you touch the
   field.
-- **Memory addon access = `memory_pools`** (flat list: `"*"` or
-  `["qdrant:<c>","obsidian:<v>"]`) in access keys; `access.request_memory_allow`
-  derives per-provider grants (legacy `memory`/`qdrant` parsed). Watch for
-  variable shadowing in that parser — a loop variable once overwrote the key
-  token. The Memory tab hides when `GET /api/addons/memory/access` says none.
+- **Memory is per person (`src/memory_spaces.py`), never shared.** No
+  `memory_pools`: each person has their own brain, collections and vault
+  space `People/<person>/`; agents and code indexes too. Only an admin with
+  the Unrestricted chip browses everyone's memory (management pages); chats
+  always recall the caller's own memory.
 - **Skills URLs use DERIVED tokens**, not API keys: `/skills/k/<hmac>` where
   HMAC uses `settings.skills_token_secret`; raw keys in the path are rejected.
   Prefer header auth (`Authorization: Bearer`). Never put an access key in a

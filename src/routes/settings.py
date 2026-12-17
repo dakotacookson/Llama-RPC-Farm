@@ -1,5 +1,6 @@
 """Farm settings (comment-preserving) and engine switch orchestration."""
 import os
+import re
 import sys
 import tempfile
 
@@ -23,6 +24,12 @@ router = APIRouter()
 # B9c (DEC-14): the round-trip pair lives in settings_persister.py so
 # writers can persist settings.yaml through the SAME comment-preserving
 # persister instead of plain yaml.safe_dump.
+
+
+# settings.yaml blocks that hold identities, grants or secrets: never in a GET /api/settings answer
+_PRIVATE_SETTINGS = frozenset({"access_keys", "access_groups", "sso", "views", "admin_ips",
+                               "admins_unrestricted", "skills_token_secret"})
+_SECRET_NAME = re.compile(r"(secret|password|passwd|_token|api_key|apikey|private_key)$", re.I)
 
 @router.get("/api/settings")
 async def get_settings():
@@ -71,6 +78,12 @@ async def get_settings():
         defaults.update({k: v for k, v in _key_ui.items()
                          if k in ("theme_family", "theme_mode",
                                   "ribbon_mode", "ribbon_random")})
+    # Identity and secrets never leave through this endpoint, for ANY caller: every signed-in key can read
+    # it, and it once returned the whole access_keys table (every key in full, the admin's included) and
+    # the skills-link signing secret. Keys, groups and single sign-on have their own admin-only routes.
+    for _k in list(defaults):
+        if _k in _PRIVATE_SETTINGS or (_SECRET_NAME.search(_k) and not _k.endswith("_set")):
+            defaults.pop(_k, None)
     # never leak the raw token to the browser — expose only set-state.
     # Source of truth is the encrypted vault (.env); legacy YAML read for compat.
     token = str(defaults.pop("hf_token", "") or "")

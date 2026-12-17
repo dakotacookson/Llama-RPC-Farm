@@ -44,13 +44,15 @@ def test_write_op_and_body_ids():
 def test_activity_provider_filtering():
     activity.record("qdrant_c", [], "log")          # collection-level
     activity.record("obsidian:v", ["note.md"], "watch")
-    d = activity.recent(allow=set(), allow_obsidian=set())
+    d = activity.recent(allow=set(), allow_obsidian="")
     assert d["ids"] == [] and d["collections"] == []
     d = activity.recent(allow=None, allow_obsidian=None)
     assert "note.md" in d["ids"]
     assert "qdrant_c" in d["collections"]
-    d = activity.recent(allow=set(), allow_obsidian={"v"})
-    assert d["ids"] == ["note.md"]
+    # A person sees only notes inside their own vault space.
+    activity.record("obsidian:v", ["People/dad/a.md"], "watch")
+    d = activity.recent(allow=set(), allow_obsidian="People/dad")
+    assert d["ids"] == ["People/dad/a.md"]
     assert d["collections"] == []
 
 
