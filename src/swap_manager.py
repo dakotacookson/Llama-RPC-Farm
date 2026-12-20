@@ -1169,6 +1169,13 @@ def _launch_plan_all(config_path=None, host_name=None):
         if dup_warn:
             warnings.append(dup_warn)
         try:
+            import cascade_tune
+            if cascade_tune.is_cascade_bin(deploy_model.get("llama_bin")):
+                for why in cascade_tune.plan_stale(deploy_model):
+                    warnings.append(f"{mid_for_key}: Cascade plan is out of date: {why}")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             master, peer_objs = rpc_manager._split_servers(
                 [host_name] + peers, host_name)
             cmd = rpc_manager.build_llama_command(
