@@ -47,6 +47,11 @@ async def models(request: Request):
         return JSONResponse({"error": str(e)}, status_code=502)
 
 
+_ROUTING_FIELDS = frozenset({"api_base", "base_url", "api_key", "custom_llm_provider", "api_version",
+                             "extra_headers", "headers", "client", "organization", "deployment_id",
+                             "model_list", "proxy", "litellm_params", "mock_response", "timeout"})
+
+
 @app.post("/v1/chat/completions")
 async def chat(request: Request):
     body = await request.json()
@@ -58,6 +63,10 @@ async def chat(request: Request):
         return JSONResponse({"error": {"message": "model is required"}}, status_code=400)
     if not key:
         return JSONResponse({"error": {"message": "Anthropic API key is required"}}, status_code=401)
+    # the bridge only ever talks to Anthropic with the caller's key: drop anything in the body that would
+    # send the request elsewhere or with other credentials (litellm honours these as keyword arguments)
+    for k in [k for k in body if str(k).lower() in _ROUTING_FIELDS or str(k).lower().startswith(("api_", "aws_", "vertex_"))]:
+        body.pop(k, None)
     if not body.get("max_tokens"):
         body["max_tokens"] = 4096
     try:

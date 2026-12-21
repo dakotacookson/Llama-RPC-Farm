@@ -46,58 +46,19 @@ def _safe(value, fallback="user") -> str:
             or fallback)
 
 
-def _obsidian_allow():
-    """Allowed Obsidian vault names for THIS request's identity.
+def _vault(owner: str = "") -> str:
+    """This owner's own space in the Obsidian vault (<vault>/People/<person>/).
 
-    Resolves the same session key the gate uses (Bearer/X-Api-Key, or the
-    web-login cookie / x-farm-session). Fails CLOSED: no credential, an
-    unknown key, or any error means no vault access. None = admin/all.
-    """
-    try:
-        import access
-        h = access.request_auth_headers() or {}
-        scope = {"headers": [(str(k).encode(), str(v).encode())
-                             for k, v in h.items()]}
-        tok = access.request_token_from_scope(scope)
-        if not tok:
-            try:
-                if access.is_admin(None):
-                    return None
-            except Exception:
-                pass
-            return set()
-        rec = access.key_record(tok)
-        if not rec:
-            return set()
-        if rec.get("admin") or rec.get("memory_all"):
-            return None
-        val = (rec.get("memory") or {}).get("obsidian", set())
-        if isinstance(val, str):
-            val = [val]
-        return set(val or [])
-    except Exception:
-        return set()
-
-
-def _vault() -> str:
-    try:
-        from . import obsidian
-        value = str(obsidian.settings().get("vault_dir") or "").strip()
-    except Exception:
-        value = ""
-    if not value or not os.path.isdir(value):
-        return ""
-    allow = _obsidian_allow()
-    if allow is None:
-        return value
-    base = os.path.basename(value.rstrip("/\\"))
-    if base in allow or "*" in allow:
-        return value
-    return ""
+    Notes are never shared between people: every read and write stays in the
+    owner's space (memory_spaces)."""
+    import memory_spaces
+    return memory_spaces.vault_space(owner) if owner else ""
 
 
 def notes_available() -> bool:
-    return bool(_vault())
+    """A vault is set up; every person gets their own space in it."""
+    import memory_spaces
+    return bool(memory_spaces.vault_root())
 
 
 _QDRANT_CACHE = {"at": 0.0, "value": False}
@@ -122,7 +83,7 @@ def qdrant_available() -> bool:
 
 def capabilities(*, owner: str = "", collection: str = "", model: str = "",
                  workspace: str = "", code_collection: str = "") -> dict:
-    vault = _vault()
+    vault = _vault(owner)
     try:
         from . import memory_code
         entry = memory_code.active(owner)
@@ -205,10 +166,17 @@ async def plan(query: str, caps: dict, *, workspace: str = "",
     return rules
 
 
+def _inside(root: str, rel: str) -> str:
+    """root/rel when it stays inside root, else "" (no ../ out of a space)."""
+    base = os.path.realpath(root)
+    path = os.path.realpath(os.path.join(base, str(rel or "")))
+    return path if path == base or path.startswith(base + os.sep) else ""
+
+
 def _note_files(vault: str, limit: int = 2500, folder: str = ""):
     count = 0
-    root = os.path.join(vault, folder) if folder else vault
-    if not os.path.isdir(root):
+    root = _inside(vault, folder) if folder else vault
+    if not root or not os.path.isdir(root):
         return
     for root, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs
@@ -228,7 +196,7 @@ def _note_files(vault: str, limit: int = 2500, folder: str = ""):
 
 def search_notes(owner: str, query: str, *, k: int = 4,
                  vault: str | None = None, folder: str = "") -> list:
-    root = vault or _vault()
+    root = vault or _vault(owner)
     if not root or not str(query or "").strip():
         return []
     wanted = _search_tokens(query)
@@ -315,7 +283,7 @@ def save_note(owner: str, title: str, body: str, *,
     if kind not in ("note", "diary", "research"):
         kind = "note"
     now = time.time()
-    root = vault or _vault()
+    root = vault or _vault(owner)
     if not root:
         return _save_note_to_brain(owner, title, body, now, kind)
     try:
@@ -327,7 +295,9 @@ def save_note(owner: str, title: str, body: str, *,
             "diary": st.get("diary_dir") or "Diary Entries",
             "research": st.get("research_dir") or "Research"}
     rel_dir = str(folder or "").strip() or dirs[kind]
-    target_dir = os.path.join(root, rel_dir)
+    target_dir = _inside(root, rel_dir)
+    if not target_dir:
+        raise ValueError("note folder is outside your space")
     try:
         os.makedirs(target_dir, exist_ok=True)
         dt = datetime.fromtimestamp(now, tz=timezone.utc)

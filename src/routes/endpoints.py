@@ -102,7 +102,7 @@ def _system_text(s):
         lines += ["", "Qdrant rules:",
                   "- Use only this proxy endpoint; never call :6333.",
                   "- Keep track=true so reads/writes light the Memory Visualizer.",
-                  "- Use only collections granted to this key."]
+                  "- Use only this key's own collections; memory is never shared."]
     return "\n".join(lines) + "\n"
 
 
@@ -311,8 +311,7 @@ def _obsidian(request, base):
     if p is None:
         return None
     st = p["status"]()
-    allow = access.request_memory_allow(request, "obsidian")
-    if not st.get("installed") or allow == set():
+    if not st.get("installed"):
         return None
     return {
         "id": "obsidian", "name": "Obsidian", "icon": "fa-diagram-project",

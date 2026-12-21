@@ -26,6 +26,10 @@ from steps import run_steps
 SWAP_SETTINGS_FILE = os.path.join(cfg.CONFIG_DIR, "swap.yaml")
 # runtime secrets sidecar (vault -> host at push time, 0600, never committed)
 SIDECAR_NAME = "swap-secrets.env"
+# shell variable carrying the farm's model-server key in the sidecar, and the placeholder an agent
+# launch payload holds in its place on disk (the start script fills it in as it sends)
+UPSTREAM_KEY_VAR = "FARM_UPSTREAM_KEY"
+UPSTREAM_KEY_PLACEHOLDER = "__FARM_UPSTREAM_KEY__"
 
 # Extra daemon flags: --watch-config makes llama-swap reload its routing
 # table on config change, so a push-only refresh (no restart) is enough to
@@ -711,9 +715,15 @@ AGENT="{base}"
 {_agent_curl_array(machine)}
 {_agent_curl_array(machine, name="AGENT_CURL_S", flags="-sS")}
 PORT="{int(port)}"
-_resp=$("${{AGENT_CURL_S[@]}}" -H "Authorization: Bearer ${var}" \
+_payload="{scripts_dir}/{payload_name}"
+if grep -q '{UPSTREAM_KEY_PLACEHOLDER}' "$_payload" && [ -z "${{{UPSTREAM_KEY_VAR}:-}}" ]; then
+  echo "!!! farm model-server key missing from {SIDECAR_NAME}: push the swap config again" >&2
+  exit 1
+fi
+_resp=$(sed "s|{UPSTREAM_KEY_PLACEHOLDER}|${{{UPSTREAM_KEY_VAR}:-}}|g" "$_payload" | \
+  "${{AGENT_CURL_S[@]}}" -H "Authorization: Bearer ${var}" \
   -H "Content-Type: application/json" \
-  --data-binary @"{scripts_dir}/{payload_name}" \
+  --data-binary @- \
   "$AGENT/llama/start" 2>&1) || _resp="curl failed: $_resp"
 if printf '%s' "$_resp" | grep -q '"error"'; then
   echo "!!! agent llama/start failed for {machine.get('name')}:{int(port)}: $_resp" >&2
@@ -947,6 +957,15 @@ def stop_custom_runtimes():
 
 
 def launch_plan(config_path=None, host_name=None):
+    """the llama-swap plan from EVERY model and config, whoever's request triggered it: llama-swap's config is
+    shared by the whole farm, so a push started from a key that sees only some models must not drop the rest
+    (it once removed every config the admin's scoped key could not see). Runs in an empty context, so no
+    request's access view applies."""
+    import contextvars
+    return contextvars.Context().run(_launch_plan_all, config_path, host_name)
+
+
+def _launch_plan_all(config_path=None, host_name=None):
     """Build the llama-swap launch plan from all model configs.
 
     DEC-06 (AUDIT-T6 §1.3): this is the planner the adapters expose as
@@ -1149,6 +1168,13 @@ def launch_plan(config_path=None, host_name=None):
             key, dup_warn = _swap_key(deploy_model, taken)
         if dup_warn:
             warnings.append(dup_warn)
+        try:
+            import cascade_tune
+            if cascade_tune.is_cascade_bin(deploy_model.get("llama_bin")):
+                for why in cascade_tune.plan_stale(deploy_model):
+                    warnings.append(f"{mid_for_key}: Cascade plan is out of date: {why}")
+        except Exception:  # noqa: BLE001
+            pass
         try:
             master, peer_objs = rpc_manager._split_servers(
                 [host_name] + peers, host_name)
@@ -1577,7 +1603,7 @@ def launch_plan(config_path=None, host_name=None):
     # AGENT_TOKEN_<NAME> values from the vault. Lives in the per-engine
     # scripts_dir (DEC-13) so each engine has its own copy.
     def _needs_sidecar_text(*texts):
-        return any(t and "AGENT_TOKEN_" in t for t in texts)
+        return any(t and ("AGENT_TOKEN_" in t or SIDECAR_NAME in t) for t in texts)
 
     if any(_needs_sidecar_text(c) for c in scripts.values()) or any(
             _needs_sidecar_text(e.get("cmd"), e.get("cmdStop"))
@@ -1623,6 +1649,19 @@ def launch_plan(config_path=None, host_name=None):
                 _tok = existing_sidecar.get(_var, "")
             if _tok:
                 lines.append(f"export {_var}={_shlex.quote(_tok)}")
+        # The farm's model-server key: every llama-server launched here inherits LLAMA_API_KEY, and
+        # the agent start scripts put FARM_UPSTREAM_KEY into the peer's launch request, so no model
+        # server answers without it. The gateway sends it on every request it forwards.
+        _up = ""
+        if _vault is not None:
+            try:
+                _up = _vault.upstream_key()
+            except Exception:
+                _up = ""
+        _up = _up or existing_sidecar.get(UPSTREAM_KEY_VAR, "")
+        if _up:
+            lines.append(f"export {UPSTREAM_KEY_VAR}={_shlex.quote(_up)}")
+            lines.append(f"export LLAMA_API_KEY={_shlex.quote(_up)}")
         scripts[SIDECAR_NAME] = "\n".join(lines) + "\n"
     # skipped with a warning; a deployment claimed twice stays in the
     # first group (llama-swap requires unique membership).

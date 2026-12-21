@@ -12,6 +12,7 @@ import load_balance
 import local_node
 import swap_captures
 import rpc_manager
+import access
 import swap_manager
 from swap_client import _proxy_swap_unload, _swap_api_get
 from web_shared import _gateway_headers, _gateway_url
@@ -69,10 +70,15 @@ async def swap_preview(config_path: str | None = None,
     try:
         # DEC-06: the plan is the adapter's launch_plan (engine-owned
         # planner — swap_manager.launch_plan behind the adapter seam).
-        plan = engine.launch_plan(config_path or None, host_name or None) \
-            if engine is not None \
-            else swap_manager.launch_plan(config_path or None,
-                                          host_name or None)
+        if access.view_allow() is not None and not access.admin_sees_everything():
+            # a key that sees only some models previews only those: llama-swap's real config holds every
+            # model (launch_plan), but its text names models and addresses this key may not see
+            plan = swap_manager._launch_plan_all(config_path or None, host_name or None)
+        else:
+            plan = engine.launch_plan(config_path or None, host_name or None) \
+                if engine is not None \
+                else swap_manager.launch_plan(config_path or None,
+                                              host_name or None)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if engine is not None and host_errors:

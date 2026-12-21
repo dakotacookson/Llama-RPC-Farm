@@ -162,7 +162,7 @@ def test_silent_wav_is_valid_audio_data_uri():
 def test_memory_prompt_available_for_brain(monkeypatch):
     import types
     monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
-    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda *_a: "")
     c = types.SimpleNamespace(
         collection="", embedding_model="", skills=[], mcp_servers=[],
         pinned_docs=[], terminal_enabled=False, system_prompt="")
@@ -174,7 +174,8 @@ def test_memory_prompt_available_for_brain(monkeypatch):
 
 def test_memory_tools_work_without_optional_backends(monkeypatch):
     import types
-    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    import memory_spaces
+    monkeypatch.setattr(memory_spaces, "vault_root", lambda: "")
     monkeypatch.setattr(assistant.memory_router, "qdrant_available",
                         lambda: False)
     c = types.SimpleNamespace(
@@ -1203,7 +1204,7 @@ def test_save_memory_uses_brain_when_owner(monkeypatch, tmp_path):
 def test_recall_brain_scope_isolation(monkeypatch, tmp_path):
     import asyncio
     monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path))
-    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda *_a: "")
     from farm_addons import memory_brain as mb
     mb.remember("o1", scope="private:o1", kind="fact",
                 text="secret plan", origin="owner")
@@ -1365,7 +1366,7 @@ def test_recall_skips_legacy_after_brain_hit(monkeypatch, tmp_path):
 def test_recall_legacy_failure_is_nonfatal(monkeypatch, tmp_path):
     import asyncio
     monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
-    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda *_a: "")
 
     async def fail_embed(model, texts):
         raise RuntimeError("embedding backend down")
@@ -1383,7 +1384,7 @@ def test_recall_reads_obsidian_notes_when_available(monkeypatch, tmp_path):
     vault.mkdir()
     (vault / "Vault.md").write_text("The vault is on the NAS.\n", encoding="utf-8")
     monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
-    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: str(vault))
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda *_a: str(vault))
     out = asyncio.run(assistant._recall(
         "", "", "vault nas", 4, owner="o",
         scopes=["private:o"], legacy=False))
@@ -1445,7 +1446,7 @@ def test_memory_route_fallback_disables_thinking(monkeypatch):
 def test_unified_prompt_is_focused(monkeypatch):
     import types
     monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
-    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda *_a: "")
     c = types.SimpleNamespace(
         collection="", embedding_model="", skills=[], mcp_servers=[],
         pinned_docs=[], terminal_enabled=False, system_prompt="",
@@ -1504,7 +1505,7 @@ def test_native_machine_tools_are_exposed():
 def test_code_prompt_checks_repo_instruction_files(monkeypatch):
     import types
     monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
-    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda *_a: "")
     c = types.SimpleNamespace(
         collection="", embedding_model="", skills=[], mcp_servers=[],
         pinned_docs=[], terminal_enabled=False, system_prompt="",
@@ -1517,7 +1518,7 @@ def test_code_prompt_checks_repo_instruction_files(monkeypatch):
 def test_unified_prompt_covers_code_workflow(monkeypatch):
     import types
     monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
-    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda *_a: "")
     c = types.SimpleNamespace(
         collection="", embedding_model="", skills=[], mcp_servers=[],
         pinned_docs=[], terminal_enabled=False, system_prompt="",

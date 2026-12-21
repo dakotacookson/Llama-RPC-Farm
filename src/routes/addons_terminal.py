@@ -18,15 +18,9 @@ def _require_admin():
 
 
 def _user_id(request: Request) -> str:
-    name = ""
-    try:
-        name = access.session_user() or ""
-    except Exception:
-        name = ""
-    if not name:
-        rec = access.current_key_record() or {}
-        name = str(rec.get("name") or "")
-    return name or "console"
+    """The sandbox account for this caller: one home per person, never shared
+    (see access.person_name)."""
+    return access.person_name(request) or "console"
 
 
 @router.get("/api/addons/terminal/status")

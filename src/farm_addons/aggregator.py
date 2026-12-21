@@ -118,8 +118,7 @@ def _is_harness_caller() -> bool:
         rec = access.current_key_record() or {}
     except Exception:
         rec = {}
-    return bool(rec.get("admin") or rec.get("native_tools")
-                or rec.get("memory_all"))
+    return bool(rec.get("admin") or rec.get("native_tools"))
 
 
 _NATIVE_TOOLS = [

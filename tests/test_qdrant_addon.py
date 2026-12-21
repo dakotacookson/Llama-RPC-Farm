@@ -13,14 +13,15 @@ def _write_settings(tmp_path, keys):
     return str(p)
 
 
-def test_access_keys_qdrant_scope(monkeypatch, tmp_path):
+def test_legacy_qdrant_grants_are_ignored(monkeypatch, tmp_path):
     p = _write_settings(tmp_path, {
         "sk-a": {"name": "a", "models": [], "qdrant": ["c1"]},
         "sk-b": {"name": "b", "models": []},
     })
     monkeypatch.setenv("FARM_SETTINGS_FILE", p)
     ks = access.access_keys()
-    assert ks["sk-a"]["qdrant"] == {"c1"}
+    # Legacy grants are ignored: memory is per person (memory_spaces).
+    assert ks["sk-a"]["qdrant"] == set()
     assert ks["sk-b"]["qdrant"] == set()
 
 

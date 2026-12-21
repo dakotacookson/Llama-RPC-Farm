@@ -1061,6 +1061,12 @@ def forget_chat(owner, chat_id) -> int:
         c.close()
 
 
+def forget(owner, rec_id) -> bool:
+    """Delete one memory (the Memory search page): superseded, not erased,
+    so the audit history in the episode files stays intact."""
+    return supersede(owner, rec_id, "user-deleted")
+
+
 def supersede(owner, old_id, by_id) -> bool:
     """Mark one memory as superseded by another (keeps audit history)."""
     owner = _safe_name(owner)

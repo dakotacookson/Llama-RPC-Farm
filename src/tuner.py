@@ -399,7 +399,7 @@ def job_status(model_id):
     j = _job(model_id)
     if not j:
         return {"model_id": model_id, "state": "idle"}
-    return {k: v for k, v in j.items() if k not in ("thread", "form")}
+    return {k: v for k, v in j.items() if k not in ("thread", "form", "form_base")}
 
 
 def running_tunes():
@@ -2024,6 +2024,9 @@ def _start_variant_tune(model_id, label, target_tps, port, try_mtp_off, force_pr
         _JOBS[job_id] = {"model_id": job_id, "state": "running", "log": [],
                          "target_tps": target_tps, "port": port, "started": time.time(),
                          "variant": label, "base_model": model_id, "title": title, "writeback": True,
+                         # from the config editor: the result goes back into its fields, nothing saved
+                         "form_base": base if form_model is not None else None,
+                         "form": form_model,
                          "progress": {"pct": 1, "step": "starting", "items": {}}}
     scratch = {k: v for k, v in merged.items() if k not in ("cascade_plan", "_file")}
     scratch.pop("private", None)  # the scratch copy is internal; the base keeps its gate
@@ -2057,6 +2060,15 @@ def _variant_tune_worker(job_id, model_id, label, target_tps, port, try_mtp_off)
         if not j.get("winner"):
             return
         tuned = cfg.get_model(job_id)
+        form_base = j.get("form_base")
+        if form_base is not None:
+            # tuned from the config editor: hand the entry back for its fields, save nothing
+            prev = _variant_entry(form_base, label) or {"label": label}
+            new = variant_override(form_base, tuned or {}, prev, STOCK_VARIANT_FIELDS)
+            with _JOB_LOCK:
+                _JOBS[job_id]["winner"]["apply"] = {k: v for k, v in new.items() if v is not None}
+            _log(job_id, f"result is in config '{label}' in the editor: review it, then Save")
+            return
         base = cfg.get_model(model_id)
         prev = _variant_entry(base or {}, label)
         if not tuned or base is None or prev is None:

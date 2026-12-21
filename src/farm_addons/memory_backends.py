@@ -251,22 +251,19 @@ def brain_points(owner, *, limit=2000):
 
 def obsidian_write(owner, rec):
     """Append one episode to a human-readable note in the Obsidian vault."""
-    try:
-        settings = obsidian.settings()
-    except Exception:  # noqa: BLE001
-        return None
-    vault = str(settings.get("vault_dir") or "").strip()
-    if not vault or not os.path.isdir(vault):
+    import memory_spaces
+    space = memory_spaces.vault_space(owner)
+    if not space:
         return None
     day = datetime.fromtimestamp(
         float(rec.get("created") or time.time()), tz=timezone.utc
     ).strftime("%Y-%m-%d")
-    folder = os.path.join(vault, "Memory", _safe(owner))
+    folder = os.path.join(space, "Memory")
     try:
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, day + ".md")
         header = "" if os.path.exists(path) else (
-            f"# Memory — {_safe(owner)} — {day}\n\n")
+            f"# Memory — {day}\n\n")
         block = (
             f"## {rec.get('kind') or 'note'} · {rec.get('scope') or ''}\n"
             f"- id: `{rec.get('id') or ''}`\n"

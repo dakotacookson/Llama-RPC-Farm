@@ -98,7 +98,7 @@ addon layer. Client configs never put a key in a URL.
 ```bash
 .venv/bin/python -m py_compile src/routes/endpoints.py
 node --check ui/static/app.js
-.venv/bin/python -m pytest tests/test_addons_clients.py tests/test_farm_addons.py tests/test_memory_pools.py
+.venv/bin/python -m pytest tests/test_addons_clients.py tests/test_farm_addons.py tests/test_memory_spaces.py
 ```
 
 Manual: open User → Client config; confirm cards match granted systems, each
