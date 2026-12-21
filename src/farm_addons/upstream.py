@@ -13,7 +13,10 @@ from contextlib import AsyncExitStack
 from mcp.client.session import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.stdio import StdioServerParameters, stdio_client
-from mcp.client.streamable_http import streamablehttp_client
+try:  # mcp 2.x
+    from mcp.client.streamable_http import streamable_http_client as _streamable_http
+except ImportError:  # mcp 1.x
+    from mcp.client.streamable_http import streamablehttp_client as _streamable_http
 
 
 # Environment variables safe to forward to a spawned MCP server. Everything
@@ -94,7 +97,7 @@ class UpstreamConnection:
         transport = (self.launch.get("transport") or "stdio").lower()
         if transport in ("http", "streamable-http", "streamable_http"):
             return stack.enter_async_context(
-                streamablehttp_client(self.launch["url"]))
+                _streamable_http(self.launch["url"]))
         if transport == "sse":
             return stack.enter_async_context(sse_client(self.launch["url"]))
         args = list(self.launch.get("args") or [])
@@ -122,7 +125,8 @@ class UpstreamConnection:
     async def _run(self):
         try:
             async with AsyncExitStack() as stack:
-                read, write = await self._build_transport(stack)
+                streams = await self._build_transport(stack)
+                read, write = streams[0], streams[1]  # 1.x HTTP also yields a session-id getter
                 session = await stack.enter_async_context(
                     ClientSession(read, write))
                 init = await session.initialize()

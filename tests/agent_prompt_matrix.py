@@ -23,7 +23,10 @@ import uuid
 
 import httpx
 from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
+try:  # mcp 2.x
+    from mcp.client.streamable_http import streamable_http_client as streamablehttp_client
+except ImportError:  # mcp 1.x
+    from mcp.client.streamable_http import streamablehttp_client
 
 BASE = os.environ.get("FARM_URL", "https://127.0.0.1:8199")
 KEY = os.environ.get("FARM_KEY") or (

@@ -415,7 +415,7 @@ def _base_model_ids(info):
                  or value.get("repo_id"))
 
     if info is not None:
-        card = getattr(info, "cardData", None) or {}
+        card = _card_dict(info)
         if isinstance(card, dict):
             _add(card.get("base_model"))
         for tag in (getattr(info, "tags", None) or []):
@@ -426,8 +426,19 @@ def _base_model_ids(info):
     return out
 
 
+def _card_dict(info) -> dict:
+    """The model card metadata of a ModelInfo as a dict (card_data is a ModelCardData; older code read cardData)."""
+    card = getattr(info, "card_data", None) or getattr(info, "cardData", None)
+    if card is not None and not isinstance(card, dict) and hasattr(card, "to_dict"):
+        try:
+            card = card.to_dict()
+        except Exception:
+            card = None
+    return card if isinstance(card, dict) else {}
+
+
 def _license_meta(info):
-    card = (getattr(info, "cardData", None) or {})
+    card = _card_dict(info)
     if not isinstance(card, dict):
         return None
     lic = card.get("license") or card.get("license_name")

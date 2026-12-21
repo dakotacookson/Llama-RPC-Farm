@@ -7,7 +7,7 @@ import pytest
 from mcp import types
 
 import access
-from farm_addons import aggregator, backup, config, ingest, runtimes, scoping
+from farm_addons import mcp_compat, aggregator, backup, config, ingest, runtimes, scoping
 from farm_addons.upstream import sanitized_env
 
 
@@ -67,7 +67,7 @@ class _Mgr:
 
 
 def _call(server, req_type, req):
-    return asyncio.run(server.request_handlers[req_type](req))
+    return asyncio.run(mcp_compat.dispatch(server, req))
 
 
 def _call_tool(name):
@@ -75,30 +75,30 @@ def _call_tool(name):
     req = types.CallToolRequest(
         method="tools/call",
         params=types.CallToolRequestParams(name=name, arguments={}))
-    return _call(srv, types.CallToolRequest, req).root
+    return _call(srv, types.CallToolRequest, req)
 
 
 def test_structured_error_for_denied_tool():
     access.set_mcp_tools({"mcp_tools": {"allow": [], "deny": []}})
     out = _call_tool("demo__echo")
     access.set_mcp_tools(None)
-    assert out.isError is True
-    assert out.structuredContent["error"]["code"] == "tool_denied"
+    assert mcp_compat.field(out, "isError") is True
+    assert mcp_compat.field(out, "structuredContent")["error"]["code"] == "tool_denied"
 
 
 def test_destructive_tool_denied_without_permission():
     access.set_mcp_tools({"mcp_tools": None, "mcp_destructive": False})
     out = _call_tool("demo__wipe")
     access.set_mcp_tools(None)
-    assert out.isError is True
-    assert out.structuredContent["error"]["code"] == "destructive_denied"
+    assert mcp_compat.field(out, "isError") is True
+    assert mcp_compat.field(out, "structuredContent")["error"]["code"] == "destructive_denied"
 
 
 def test_destructive_tool_allowed_with_permission():
     access.set_mcp_tools({"mcp_tools": None, "mcp_destructive": True})
     out = _call_tool("demo__wipe")
     access.set_mcp_tools(None)
-    assert out.isError is False
+    assert mcp_compat.field(out, "isError") is False
 
 
 def test_sandbox_wraps_launch(monkeypatch):

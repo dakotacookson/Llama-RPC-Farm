@@ -5,7 +5,7 @@ import pytest
 import yaml
 from mcp import types
 
-from farm_addons import aggregator, config, registry, runtimes, scoping
+from farm_addons import mcp_compat, aggregator, config, registry, runtimes, scoping
 
 
 @pytest.fixture
@@ -148,7 +148,7 @@ class _FakeMgr:
 
 
 def _call(server, req_type, req):
-    return asyncio.run(server.request_handlers[req_type](req))
+    return asyncio.run(mcp_compat.dispatch(server, req))
 
 
 def test_aggregator_namespacing_and_routing(monkeypatch):
@@ -156,7 +156,7 @@ def test_aggregator_namespacing_and_routing(monkeypatch):
     srv = aggregator.build_server(_FakeMgr())
     res = _call(srv, types.ListToolsRequest,
                 types.ListToolsRequest(method="tools/list"))
-    names = [t.name for t in res.root.tools]
+    names = [t.name for t in res.tools]
     assert "addons_list_servers" in names
     assert "demo__echo" in names
     assert "farm_board_delete" in names
@@ -166,7 +166,7 @@ def test_aggregator_namespacing_and_routing(monkeypatch):
         method="tools/call",
         params=types.CallToolRequestParams(name="demo__echo", arguments={"x": 1}))
     out = _call(srv, types.CallToolRequest, req)
-    assert out.root.content[0].text.startswith("echo:")
+    assert out.content[0].text.startswith("echo:")
 
 
 def test_aggregator_denies_unallowed_server(monkeypatch):
@@ -176,7 +176,7 @@ def test_aggregator_denies_unallowed_server(monkeypatch):
         method="tools/call",
         params=types.CallToolRequestParams(name="demo__echo", arguments={}))
     out = _call(srv, types.CallToolRequest, req)
-    assert "access denied" in out.root.content[0].text
+    assert "access denied" in out.content[0].text
 
 
 def test_security_settings_includes_loopback(addons_dir):
@@ -270,34 +270,34 @@ def test_aggregator_resources_forwarded():
     srv = aggregator.build_server(_FakeMgr())
     res = _call(srv, types.ListResourcesRequest,
                 types.ListResourcesRequest(method="resources/list"))
-    names = [r.name for r in res.root.resources]
+    names = [r.name for r in res.resources]
     assert any("x.txt" in n for n in names)
-    uri = res.root.resources[0].uri
+    uri = res.resources[0].uri
     read = _call(srv, types.ReadResourceRequest, types.ReadResourceRequest(
         method="resources/read",
         params=types.ReadResourceRequestParams(uri=uri)))
-    assert read.root.contents[0].text == "hello-resource"
+    assert read.contents[0].text == "hello-resource"
 
 
 def test_aggregator_prompts_forwarded():
     srv = aggregator.build_server(_FakeMgr())
     res = _call(srv, types.ListPromptsRequest,
                 types.ListPromptsRequest(method="prompts/list"))
-    names = [p.name for p in res.root.prompts]
+    names = [p.name for p in res.prompts]
     assert "demo__greet" in names
     got = _call(srv, types.GetPromptRequest, types.GetPromptRequest(
         method="prompts/get",
         params=types.GetPromptRequestParams(name="demo__greet",
                                             arguments={"who": "x"})))
-    assert got.root.description == "ok"
-    assert got.root.messages[0].content.text == "hi"
+    assert got.description == "ok"
+    assert got.messages[0].content.text == "hi"
 
 def test_aggregator_hides_native_tools_for_external(monkeypatch):
     monkeypatch.setattr(aggregator, "_is_harness_caller", lambda: False)
     srv = aggregator.build_server(_FakeMgr())
     res = _call(srv, types.ListToolsRequest,
                 types.ListToolsRequest(method="tools/list"))
-    names = [t.name for t in res.root.tools]
+    names = [t.name for t in res.tools]
     assert "addons_list_servers" not in names
     assert "farm_board_delete" not in names
     assert "farm_machine_workspace" not in names
