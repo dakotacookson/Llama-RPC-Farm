@@ -18,6 +18,7 @@ import uuid
 import assistant_budget
 from farm_addons import memory_brain, skills
 import owner_locks
+from public_errors import public_error
 
 SUCCESS_MARKERS = ("action: landed", "action: review_pass", "status: done")
 
@@ -284,7 +285,7 @@ def model_review(owner, candidate, *, completion=None):
     try:
         text = completion(prompt, model, target["base"], target["headers"])
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "reason": "model review failed: " + str(e)[:200]}
+        return {"ok": False, "reason": public_error(e, "model review failed")}
     score = _parse_score(text)
     reason = ""
     m = re.search(r"REASON\s*:\s*(.+)", text or "", re.I)
@@ -337,7 +338,7 @@ def promote(owner, candidate_id, *, model_eval=False, completion=None):
             skills.create_skill(item["name"], item["description"], item["body"])
         except Exception as e:  # noqa: BLE001
             _save(owner, items)
-            return {"ok": False, "reason": str(e)[:300]}
+            return {"ok": False, "reason": public_error(e, "could not create the skill")}
         item["status"] = "promoted"
         item["promoted"] = time.time()
         _save(owner, items)

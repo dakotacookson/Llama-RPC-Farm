@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 import access
 from farm_addons import graph
+from safe_paths import under
 
 router = APIRouter()
 
@@ -164,12 +165,9 @@ async def obsidian_note(request: Request, path: str):
         raise HTTPException(404, "note not found")
     root = os.path.realpath(vault)
     try:
-        target = os.path.realpath(os.path.join(root, path))
-        inside = os.path.commonpath([root, target]) == root
+        target = under(root, path)
     except (ValueError, OSError):
-        inside = False
-    if not inside:
-        raise HTTPException(403, "path is outside the vault")
+        raise HTTPException(403, "path is outside the vault") from None
     if not os.path.isfile(target) or not target.lower().endswith(".md"):
         raise HTTPException(404, "note not found")
     with open(target, encoding="utf-8", errors="replace") as f:

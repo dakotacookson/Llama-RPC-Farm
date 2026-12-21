@@ -23,6 +23,7 @@ import threading
 import time
 
 from runtime_paths import data_dir
+from safe_paths import under
 BASE_DIR = data_dir()
 USAGE_DIR = os.path.join(BASE_DIR, "config", "usage")
 USAGE_SETTINGS_KEY = "usage_tracking"   # settings.yaml gate (default on)
@@ -68,7 +69,7 @@ def _keyfile(name):
     # vs "dad" from the login session) — same human, one file.
     safe = "".join(c if c.isalnum() or c in "-_." else "-"
                    for c in str(name).lower()).strip("-") or "unknown"
-    return os.path.join(USAGE_DIR, f"key.{safe}.enc")
+    return under(USAGE_DIR, f"key.{safe}.enc")
 
 
 def record(name, path, model, status, duration_s, tokens=None,

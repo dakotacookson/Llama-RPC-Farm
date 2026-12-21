@@ -84,6 +84,7 @@ async def retry_download(job_id: str):
 
 # ---------------- hf browse (GGUF search, proxy to Hugging Face) ----------------
 import hf_browse  # local helper
+from safe_paths import model_roots, within
 
 # Network-bound HF reads are cached briefly: tab switches and repeated
 # searches should not re-hit the HF API. Live access checks stay uncached.
@@ -303,7 +304,7 @@ async def _resolve_icon_url(icons, cache_key, base_path="", persist=True):
     hint = None
     if base_path:
         try:
-            resolved = path_resolver.resolve_local(base_path)
+            resolved = within(path_resolver.resolve_local(base_path), model_roots())
             meta = gguf_inspect.metadata(resolved)
             hint = meta.get("general.basename") or meta.get("general.name")
         except Exception:

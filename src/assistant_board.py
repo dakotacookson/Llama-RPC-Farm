@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from safe_paths import under
 
 STATUSES = ("backlog", "ready", "in_progress", "review", "done", "blocked", "cancelled")
 COLUMNS = ("backlog", "ready", "in_progress", "review", "done", "blocked")
@@ -843,10 +844,15 @@ def add_attachment(owner, card_id, filename, data, content_type="",
         raise BoardError("invalid", "attachment exceeds 50 MiB")
     aid = uuid.uuid4().hex
     safe = _safe_filename(filename)
-    folder = os.path.join(_attachments_root(), card_id)
+    try:
+        folder = under(_attachments_root(), card_id)
+        path = under(folder, aid + "_" + safe)
+    except ValueError:
+        raise BoardError("not_found", "card not found") from None
+    if folder == os.path.realpath(_attachments_root()):
+        raise BoardError("not_found", "card not found")
     os.makedirs(folder, exist_ok=True)
     rel = os.path.join(card_id, aid + "_" + safe)
-    path = os.path.join(_attachments_root(), rel)
     with open(path, "wb") as f:
         f.write(raw)
     now = _now()

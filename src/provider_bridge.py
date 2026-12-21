@@ -14,6 +14,7 @@ import litellm
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from public_errors import public_error
 
 app = FastAPI(title="Farm provider bridge")
 _started = False
@@ -44,7 +45,7 @@ async def models(request: Request):
             return JSONResponse({"error": r.text}, status_code=r.status_code)
         return r.json()
     except Exception as e:  # noqa: BLE001
-        return JSONResponse({"error": str(e)}, status_code=502)
+        return JSONResponse({"error": public_error(e, "Anthropic request failed")}, status_code=502)
 
 
 _ROUTING_FIELDS = frozenset({"api_base", "base_url", "api_key", "custom_llm_provider", "api_version",
@@ -79,7 +80,7 @@ async def chat(request: Request):
         if not stream:
             return JSONResponse(resp.model_dump() if hasattr(resp, "model_dump") else resp)
     except Exception as e:  # noqa: BLE001
-        return JSONResponse({"error": {"message": str(e)}}, status_code=502)
+        return JSONResponse({"error": {"message": public_error(e, "Anthropic request failed")}}, status_code=502)
 
     async def gen():
         try:
@@ -88,7 +89,7 @@ async def chat(request: Request):
                 yield "data: " + json.dumps(data, default=str) + "\n\n"
             yield "data: [DONE]\n\n"
         except Exception as e:  # noqa: BLE001
-            yield "data: " + json.dumps({"error": {"message": str(e)}}) + "\n\n"
+            yield "data: " + json.dumps({"error": {"message": public_error(e, "Anthropic stream failed")}}) + "\n\n"
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream",

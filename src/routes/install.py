@@ -25,6 +25,7 @@ import local_node
 import rpc_manager
 import version as app_version
 from update_state import _LLAMA_UPDATES_LOCK
+from public_errors import public_error
 
 ASSET_DIR = asset_dir()
 
@@ -116,7 +117,7 @@ async def llama_cpp_latest():
         tag = await run_in_threadpool(_latest_llama_tag)
     except Exception as e:
         return {"latest": None, "latest_build": None,
-                "detail": f"cannot reach GitHub releases: {e}"}
+                "detail": public_error(e, "cannot reach GitHub releases")}
     return {"latest": tag, "latest_build": _llama_build_no(tag)}
 
 

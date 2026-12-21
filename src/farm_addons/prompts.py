@@ -6,7 +6,6 @@ clients with the same scoped-token pattern as Skills.
 """
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import os
@@ -20,6 +19,9 @@ import httpx
 import yaml
 
 from . import config
+from public_errors import public_error
+from safe_paths import under
+from owner_ids import owner_id as _owner_id
 
 _NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -39,7 +41,7 @@ def owners_path() -> str:
 
 
 def owner_id(token: str) -> str:
-    return hashlib.sha256(("prompts:" + (token or "")).encode()).hexdigest()[:16]
+    return _owner_id(token or "", "prompts")
 
 
 def _owners_load() -> dict:
@@ -82,7 +84,7 @@ def owner_of(slug: str):
 def _simple_frontmatter(block: str) -> dict:
     meta = {}
     for line in (block or "").splitlines():
-        m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        m = re.match(r"^([A-Za-z0-9_-]+):(.*)$", line)  # value is stripped below
         if not m:
             continue
         key, val = m.group(1), m.group(2).strip()
@@ -128,7 +130,7 @@ def _read_meta(base: str, text: str) -> dict:
 
 
 def _write_meta(slug: str, meta: dict):
-    base = os.path.join(store_dir(), slug)
+    base = under(store_dir(), slug)
     os.makedirs(base, exist_ok=True)
     with open(os.path.join(base, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta or {}, f, indent=2, sort_keys=True)
@@ -165,7 +167,7 @@ def list_prompts() -> list:
 def get_prompt(slug: str):
     if not _SLUG_RE.match(slug or ""):
         return None
-    base = os.path.join(store_dir(), slug)
+    base = under(store_dir(), slug)
     path = os.path.join(base, "PROMPT.md")
     if not os.path.isfile(path):
         return None
@@ -210,7 +212,7 @@ def save_prompt(slug: str, content: str, meta_extra: dict | None = None):
     lines.append("tags: " + json.dumps(meta.get("tags") or []))
     lines.append("arguments: " + json.dumps(meta.get("arguments") or []))
     lines += ["---", "", body.strip(), ""]
-    base = os.path.join(store_dir(), slug)
+    base = under(store_dir(), slug)
     os.makedirs(base, exist_ok=True)
     with open(os.path.join(base, "PROMPT.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
@@ -247,7 +249,7 @@ def create_prompt(name: str, description: str = "", body: str = "",
 def delete_prompt(slug: str) -> bool:
     if not _SLUG_RE.match(slug or ""):
         return False
-    base = os.path.join(store_dir(), slug)
+    base = under(store_dir(), slug)
     if not os.path.isdir(base):
         return False
     shutil.rmtree(base)
@@ -306,7 +308,7 @@ def install_zip_bytes(data: bytes, guard=None) -> tuple[list, list]:
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except Exception as e:
-        return [], [f"invalid zip: {e}"]
+        return [], [public_error(e, "invalid zip")]
     for raw_name in zf.namelist():
         name = raw_name.replace("\\", "/")
         if not name.lower().endswith((".md", ".txt")):
@@ -323,7 +325,7 @@ def install_zip_bytes(data: bytes, guard=None) -> tuple[list, list]:
             installed.append(install_text(text, name, source="upload",
                                           guard=guard))
         except Exception as e:
-            errors.append(f"{name}: {e}")
+            errors.append(f"{name}: " + public_error(e, "install failed"))
     return installed, errors
 
 

@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse
 import access
 from farm_addons import builtin_skills, plain_http, skill_curator, skills, skills_index
 from routes import skills_host
+from public_errors import public_error
 
 router = APIRouter()
 
@@ -186,7 +187,7 @@ async def catalog_stream(refresh: bool = False):
             yield emit({"event": "done", "fetched": fetched,
                         "complete": skills.catalog_complete()})
         except Exception as e:
-            yield emit({"event": "error", "error": str(e)})
+            yield emit({"event": "error", "error": public_error(e, "catalog fetch failed")})
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 

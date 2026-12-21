@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 from . import config
+from safe_paths import local_import_roots, under, within
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
@@ -89,7 +90,7 @@ def bundle() -> list:
 
 def save_plugin(pid: str, manifest: dict, code: str) -> dict:
     pid = _safe(pid)
-    d = os.path.join(plugins_dir(), pid)
+    d = under(plugins_dir(), pid)
     os.makedirs(d, exist_ok=True)
     m = dict(manifest or {})
     m["id"] = pid
@@ -142,7 +143,7 @@ def install_zip(data: bytes) -> dict:
 
 def install_path(path: str) -> dict:
     import io
-    path = os.path.expanduser((path or "").strip())
+    path = within((path or "").strip(), local_import_roots())
     if os.path.isfile(path) and path.lower().endswith(".zip"):
         return install_zip(open(path, "rb").read())
     if not os.path.isdir(path):
@@ -220,7 +221,7 @@ def download_zip(pid: str) -> bytes:
     import io
     import zipfile
     pid = _safe(pid)
-    base = os.path.join(plugins_dir(), pid)
+    base = under(plugins_dir(), pid)
     if not os.path.isdir(base):
         raise ValueError("plugin not found")
     buf = io.BytesIO()
@@ -237,7 +238,7 @@ def download_zip(pid: str) -> bytes:
 def delete_plugin(pid: str) -> bool:
     import shutil
     pid = _safe(pid)
-    d = os.path.join(plugins_dir(), pid)
+    d = under(plugins_dir(), pid)
     if not os.path.isdir(d):
         return False
     shutil.rmtree(d)

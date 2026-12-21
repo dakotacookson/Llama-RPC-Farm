@@ -33,6 +33,8 @@ from fastapi.responses import JSONResponse, Response
 
 import access
 from farm_addons import builtin_skills, skills
+from public_errors import public_error
+from safe_paths import under
 
 router = APIRouter()
 
@@ -155,10 +157,10 @@ def build_manifest(allowed=None) -> dict:
 def _resolve(path: str) -> str:
     if any(seg in _BLOCKED for seg in path.replace("\\", "/").split("/")):
         raise HTTPException(404, "not found")
-    root = _root()
-    target = os.path.realpath(os.path.join(root, path))
-    if target != root and not target.startswith(root + os.sep):
-        raise HTTPException(404, "not found")
+    try:
+        target = under(_root(), path)
+    except ValueError:
+        raise HTTPException(404, "not found") from None
     if not os.path.isfile(target):
         raise HTTPException(404, "not found")
     return target
@@ -233,7 +235,7 @@ async def skills_manifest(request: Request):
         raise
     except Exception as exc:
         return JSONResponse(
-            {"error": "skills store unavailable: " + str(exc)}, status_code=503)
+            {"error": public_error(exc, "skills store unavailable")}, status_code=503)
 
 
 @router.get("/skills/k/{token}")
@@ -245,7 +247,7 @@ async def skills_manifest_key(token: str):
         raise
     except Exception as exc:
         return JSONResponse(
-            {"error": "skills store unavailable: " + str(exc)}, status_code=503)
+            {"error": public_error(exc, "skills store unavailable")}, status_code=503)
 
 
 @router.get("/skills/k/{token}/export.zip")
@@ -281,7 +283,7 @@ async def well_known_manifest(request: Request):
         raise
     except Exception as exc:
         return JSONResponse(
-            {"error": "skills store unavailable: " + str(exc)}, status_code=503)
+            {"error": public_error(exc, "skills store unavailable")}, status_code=503)
 
 
 @router.get("/.well-known/skills/export.zip")

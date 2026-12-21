@@ -15,12 +15,12 @@ management pages; their own chats still recall only their own memory.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import time
 
 import access
+from owner_ids import owner_id
 
 _SAFE = re.compile(r"[^A-Za-z0-9_-]+")
 PEOPLE_DIR = "People"
@@ -44,7 +44,7 @@ def owner_for_token(tok: str) -> str:
     tok = str(tok or "").strip()
     if not tok:
         return "console"
-    return hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    return owner_id(tok)
 
 
 def owner_for_request(request) -> str:

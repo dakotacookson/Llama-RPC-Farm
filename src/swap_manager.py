@@ -22,6 +22,7 @@ import agent_client
 import local_node
 import rpc_manager
 from steps import run_steps
+from public_errors import public_error
 
 SWAP_SETTINGS_FILE = os.path.join(cfg.CONFIG_DIR, "swap.yaml")
 # runtime secrets sidecar (vault -> host at push time, 0600, never committed)
@@ -1135,7 +1136,7 @@ def _launch_plan_all(config_path=None, host_name=None):
                                 peers, is_variant)
             except (ValueError, KeyError) as e:
                 skipped.append(mid_for_key)
-                warnings.append(f"{mid_for_key}: {e}, skipped")
+                warnings.append(f"{mid_for_key}: " + public_error(e, "invalid config") + ", skipped")
             return
         # LAUNCH-MODE (llama.cpp): rpc | local | auto. AUTO is the default
         # and decides from HARDWARE, not user selection: if every selected
@@ -1182,7 +1183,7 @@ def _launch_plan_all(config_path=None, host_name=None):
                 deploy_model, [host_name] + peers, master_name=host_name)
         except (ValueError, KeyError) as e:
             skipped.append(mid_for_key)
-            warnings.append(f"{mid_for_key}: {e}, skipped")
+            warnings.append(f"{mid_for_key}: " + public_error(e, "invalid config") + ", skipped")
             return
         # local mode with a REMOTE llama-server box: llama-swap's cmd IS
         # the launcher (asks the peer agent to start/reuse llama-server on
@@ -1763,7 +1764,7 @@ def _launch_plan_all(config_path=None, host_name=None):
         if swap_groups_out:
             doc["groups"] = swap_groups_out
     except Exception as e:
-        warnings.append(f"serve groups skipped: {e}")
+        warnings.append(public_error(e, "serve groups skipped"))
     text = yaml.dump(doc, Dumper=_SwapDumper, default_flow_style=False,
                      sort_keys=False, allow_unicode=True)
     return {

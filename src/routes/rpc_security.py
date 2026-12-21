@@ -9,6 +9,7 @@ import config_loader as cfg
 import local_node
 import rpc_tls
 import swap_manager
+from public_errors import public_error
 
 router = APIRouter()
 
@@ -80,7 +81,7 @@ async def enable(body: SecurityIn = SecurityIn()):
                     f"could not persist agent_tls for {name}: {e}") from e
             installed.append(name)
         except Exception as e:
-            failures.append({"machine": name, "error": str(e)})
+            failures.append({"machine": name, "error": public_error(e, "could not enable RPC security")})
     if failures:
         return {"ok": False, "enabled": False, "installed": installed,
                 "failures": failures,
@@ -90,7 +91,7 @@ async def enable(body: SecurityIn = SecurityIn()):
     try:
         await run_in_threadpool(swap_manager.push_scripts)
     except Exception as e:
-        failures.append({"machine": "*", "error": f"push: {e}"})
+        failures.append({"machine": "*", "error": public_error(e, "push failed")})
     if body.reload:
         _reload_swap()
     return {"ok": not failures, "enabled": True, "installed": installed,

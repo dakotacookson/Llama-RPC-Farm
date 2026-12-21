@@ -542,8 +542,10 @@ def _gate_error(req_path: str, status: int, message: str):
 _CANON_MODELS: list = []
 _CANON_TS: float = 0.0
 
+# bounded repeats: each search attempt does a fixed amount of work, so a body
+# full of 'name="model"' without a blank line cannot make the scan quadratic
 _RE_MULTIPART_MODEL = re.compile(
-    rb'(?i)(name="model"[^\r\n]*\r\n(?:[^\r\n]+\r\n)*\r\n)([^\r\n]*)')
+    rb'(?i)(name="model"[^\r\n]{0,1024}\r\n(?:[^\r\n]{1,4096}\r\n){0,32}\r\n)([^\r\n]{0,4096})')
 
 
 def _form_model(body: bytes, content_type: str) -> str:

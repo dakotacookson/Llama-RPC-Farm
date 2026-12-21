@@ -8,7 +8,6 @@ catalogued or shared unless an admin creates it.
 """
 from __future__ import annotations
 
-import hashlib
 import io
 import os
 import re
@@ -20,6 +19,7 @@ from pathlib import Path
 import yaml
 
 from . import config
+from owner_ids import owner_id as _owner_id
 
 _NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -286,7 +286,7 @@ def is_builtin(slug: str) -> bool:
 
 
 def owner_id(token: str) -> str:
-    return hashlib.sha256(("agents:" + (token or "")).encode("utf-8")).hexdigest()[:16]
+    return _owner_id(token or "", "agents")
 
 
 def _owners_load() -> dict:

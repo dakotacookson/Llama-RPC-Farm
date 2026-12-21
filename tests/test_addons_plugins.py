@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 
 def test_plugin_store_roundtrip(monkeypatch, tmp_path):
     monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path))
@@ -77,6 +79,10 @@ def test_plugin_install_path_and_bundle_files(monkeypatch, tmp_path):
     src.mkdir()
     (src / "plugin.json").write_text(json.dumps({"id": "pathplug", "name": "Path", "format": "opencode"}))
     (src / "index.js").write_text("module.exports = { setup() {} };")
+    # local installs only read from the allowed roots (home, data, stores)
+    with pytest.raises(ValueError):
+        plugins_store.install_path(str(src))
+    monkeypatch.setattr(plugins_store, "local_import_roots", lambda: [str(tmp_path)])
     out = plugins_store.install_path(str(src))
     assert out["id"] == "pathplug"
     bundled = plugins_store.bundle()[0]
