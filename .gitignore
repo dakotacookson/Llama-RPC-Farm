@@ -114,3 +114,6 @@ generated/terminal/
 /cascade-probe/
 /tune-procs.json
 /tune-cache/
+
+# fetched by scripts/fetch_vendor_assets.py (release builds) or on first use; see src/vendor_assets.py
+ui/static/vendor/ort/ort-wasm-simd-threaded.wasm

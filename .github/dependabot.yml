@@ -21,3 +21,10 @@ updates:
     target-branch: "staging"
     schedule:
       interval: "weekly"
+
+  # Base images are pinned by digest in the Dockerfiles; this keeps the digests current.
+  - package-ecosystem: "docker"
+    directory: "/"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"

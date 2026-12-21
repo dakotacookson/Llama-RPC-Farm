@@ -4,6 +4,10 @@ import sys
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
+
+# Bundle the pinned UI binaries that are not kept in git, so installs work offline.
+import subprocess
+subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "fetch_vendor_assets.py")], check=True)
 datas = [
     (os.path.join(ROOT, "ui"), "ui"),
     (os.path.join(ROOT, "docs"), "docs"),
