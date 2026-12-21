@@ -12,9 +12,11 @@ import load_balance
 import local_node
 import swap_captures
 import rpc_manager
+import access
 import swap_manager
 from swap_client import _proxy_swap_unload, _swap_api_get
 from web_shared import _gateway_headers, _gateway_url
+from public_errors import public_error
 
 router = APIRouter()
 
@@ -43,10 +45,32 @@ async def save_swap_settings(s: SwapIn):
         s.launch_config)
 
 
+def _saved_config_path(config_path: str | None) -> str | None:
+    """The preview may only use a llama-swap config path the farm already
+    has saved (Settings, or a machine's own override): the plan reads files
+    next to it, so a typed path must not point the farm at other folders.
+    Returns the saved value itself, never the request's string."""
+    if not config_path:
+        return None
+    known = []
+    try:
+        known.append(swap_manager.load_settings().get("config_path") or "")
+    except Exception:
+        pass
+    for m in cfg.machines.all():
+        known.append(str(m.get("swap_config_path") or ""))
+    for k in known:
+        if k and k == config_path.strip():
+            return k
+    raise HTTPException(status_code=400,
+                        detail="save this llama-swap config path in Settings before previewing it")
+
+
 @router.get("/api/swap/preview")
 async def swap_preview(config_path: str | None = None,
                        host_name: str | None = None):
     """Generated llama-swap config (no side effects)."""
+    config_path = _saved_config_path(config_path)
     # F4 (t_90def951): engine×OS gate — the preview is the plan the launch
     # would push, so engine-impossible hosts surface here as warnings
     # (validate_hosts has no call site until now). Non-fatal: the plan is
@@ -69,12 +93,17 @@ async def swap_preview(config_path: str | None = None,
     try:
         # DEC-06: the plan is the adapter's launch_plan (engine-owned
         # planner — swap_manager.launch_plan behind the adapter seam).
-        plan = engine.launch_plan(config_path or None, host_name or None) \
-            if engine is not None \
-            else swap_manager.launch_plan(config_path or None,
-                                          host_name or None)
+        if access.view_allow() is not None and not access.admin_sees_everything():
+            # a key that sees only some models previews only those: llama-swap's real config holds every
+            # model (launch_plan), but its text names models and addresses this key may not see
+            plan = swap_manager._launch_plan_all(config_path or None, host_name or None)
+        else:
+            plan = engine.launch_plan(config_path or None, host_name or None) \
+                if engine is not None \
+                else swap_manager.launch_plan(config_path or None,
+                                              host_name or None)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=public_error(e, "could not build the launch plan")) from None
     if engine is not None and host_errors:
         plan = dict(plan)
         plan["warnings"] = list(plan.get("warnings") or []) + host_errors
@@ -164,7 +193,7 @@ async def swap_loaded_models(request: Request):
         out = {"loaded": await run_in_threadpool(fetch),
                "running": True, "host": st["host"], "port": st["port"]}
     except Exception as e:
-        return {"loaded": [], "running": True, "error": str(e)}
+        return {"loaded": [], "running": True, "error": public_error(e, "could not read loaded models")}
     out["unmanaged"] = await run_in_threadpool(_unmanaged_for_caller)
     return out
 
@@ -326,7 +355,7 @@ async def swap_activity(limit: int = 200):
     try:
         return await run_in_threadpool(fetch)
     except Exception as e:
-        return {"running": True, "rows": [], "models": [], "error": str(e)}
+        return {"running": True, "rows": [], "models": [], "error": public_error(e, "could not read activity")}
 
 
 @router.get("/api/swap/capture/{capture_id}")

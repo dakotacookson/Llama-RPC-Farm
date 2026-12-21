@@ -18,6 +18,7 @@ import urllib.request
 
 import local_tls
 from runtime_paths import data_dir
+from public_errors import public_error
 
 DEFAULT_IMAGE = "qdrant/qdrant:latest"
 DEFAULT_CONTAINER = "farm-qdrant"
@@ -151,7 +152,7 @@ def _run(args, timeout=600) -> dict:
         return {"ok": r.returncode == 0, "code": r.returncode,
                 "out": (r.stdout or "").strip(), "err": (r.stderr or "").strip()}
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": public_error(e, "docker command failed")}
 
 
 def container_state() -> dict:
@@ -196,7 +197,7 @@ def install() -> dict:
     try:
         os.makedirs(s["storage_dir"], exist_ok=True)
     except Exception as e:
-        return {"ok": False, "error": f"cannot create storage dir: {e}"}
+        return {"ok": False, "error": public_error(e, "cannot create storage dir")}
     api_key = s.get("api_key") or ensure_api_key()
     s = settings()
     cs = container_state()
@@ -332,7 +333,7 @@ def request(method: str, path: str, body=None, timeout=20, track=True):
             j = raw.decode("utf-8", "replace")
         return e.code, j
     except Exception as e:
-        return 0, {"error": str(e)}
+        return 0, {"error": public_error(e, "Qdrant request failed")}
 
 
 def collections() -> list:

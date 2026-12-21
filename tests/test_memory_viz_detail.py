@@ -1,6 +1,5 @@
 """Memory Visualize drill-down routes: point detail, Obsidian note, brain record."""
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
@@ -61,10 +60,9 @@ def test_obsidian_note_reads_inside_vault(monkeypatch, tmp_path):
     (vault / "note.md").write_text("# hi\nbody", encoding="utf-8")
     monkeypatch.setattr(addons_graph, "_require_provider",
                         lambda request, provider: None)
-    monkeypatch.setattr(addons_graph, "_entry", lambda pid: {"module": "x"})
-    monkeypatch.setattr(
-        addons_graph, "_mod",
-        lambda e: SimpleNamespace(settings=lambda: {"vault_dir": str(vault)}))
+    import memory_spaces
+    monkeypatch.setattr(memory_spaces, "vault_root", lambda: str(vault))
+    monkeypatch.setattr(memory_spaces, "sees_everything", lambda r=None: True)
 
     out = asyncio.run(addons_graph.obsidian_note(None, "note.md"))
     assert out["path"] == "note.md"
@@ -76,10 +74,9 @@ def test_obsidian_note_rejects_traversal(monkeypatch, tmp_path):
     vault.mkdir()
     monkeypatch.setattr(addons_graph, "_require_provider",
                         lambda request, provider: None)
-    monkeypatch.setattr(addons_graph, "_entry", lambda pid: {"module": "x"})
-    monkeypatch.setattr(
-        addons_graph, "_mod",
-        lambda e: SimpleNamespace(settings=lambda: {"vault_dir": str(vault)}))
+    import memory_spaces
+    monkeypatch.setattr(memory_spaces, "vault_root", lambda: str(vault))
+    monkeypatch.setattr(memory_spaces, "sees_everything", lambda r=None: True)
 
     with pytest.raises(Exception):
         asyncio.run(addons_graph.obsidian_note(None, "../escape.md"))

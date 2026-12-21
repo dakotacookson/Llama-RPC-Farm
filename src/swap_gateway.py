@@ -294,7 +294,7 @@ def request_key_name(request: Request) -> str | None:
     record name, so quotas/usage stay consistent for browser users."""
     tok = request_token(request)
     if tok:
-        rec = access_keys().get(tok)
+        rec = _live(access_keys().get(tok))
         return rec["name"] if rec else None
     user = _session_user(request)
     if user:
@@ -306,7 +306,7 @@ def request_key_name(request: Request) -> str | None:
 
 def request_key_record(request: Request):
     tok = request_token(request)
-    return access_keys().get(tok) if tok else None
+    return _live(access_keys().get(tok)) if tok else None
 
 
 def request_token(request: Request) -> str:
@@ -343,6 +343,11 @@ def _session_user(request: Request) -> str | None:
         return None
 
 
+def _live(rec):
+    """a key record, or None for a missing or disabled key"""
+    return None if not rec or rec.get("disabled") else rec
+
+
 def access_keys():
     raw = _load_settings().get(KEYS_SETTINGS_KEY) or {}
     if not isinstance(raw, dict):
@@ -358,6 +363,11 @@ def access_keys():
         if isinstance(models, str):
             models = [models]
         models = {str(m).strip() for m in models if str(m).strip()}
+        if ent.get("disabled"):
+            # switched off by an admin: listed so "keys exist" holds, never accepted
+            out[tok] = {"name": str(ent.get("name") or tok), "models": set(), "admin": False,
+                        "limits": {}, "disabled": True}
+            continue
         out[tok] = {"name": str(ent.get("name") or tok),
                     "models": models,
                     "admin": bool(ent.get("admin", False)),
@@ -386,7 +396,7 @@ def allow_for_ip(request: Request):
             return set()
         return None  # pre-Access farm state: open
     tok = request_token(request)
-    rec = keys.get(tok) if tok else None
+    rec = _live(keys.get(tok)) if tok else None
     if rec is not None and not rec.get("models"):
         # known key with no model grants = unscoped: unrestricted, the
         # same rule as access.restrict_scope_from_key on :8199. The
@@ -532,8 +542,10 @@ def _gate_error(req_path: str, status: int, message: str):
 _CANON_MODELS: list = []
 _CANON_TS: float = 0.0
 
+# bounded repeats: each search attempt does a fixed amount of work, so a body
+# full of 'name="model"' without a blank line cannot make the scan quadratic
 _RE_MULTIPART_MODEL = re.compile(
-    rb'(?i)(name="model"[^\r\n]*\r\n(?:[^\r\n]+\r\n)*\r\n)([^\r\n]*)')
+    rb'(?i)(name="model"[^\r\n]{0,1024}\r\n(?:[^\r\n]{1,4096}\r\n){0,32}\r\n)([^\r\n]{0,4096})')
 
 
 def _form_model(body: bytes, content_type: str) -> str:
@@ -766,13 +778,32 @@ async def _persist_swap_ui_key(request: Request, call_next):
     try:
         qk = (request.query_params.get("api_key")
               or request.query_params.get("key") or "").strip()
-        if qk and access_keys().get(qk):
+        if qk and _live(access_keys().get(qk)):
             resp.set_cookie(
                 "farm_swap_key", qk, httponly=True, samesite="lax",
                 secure=(request.url.scheme == "https"), max_age=86400)
     except Exception:
         pass
     return resp
+
+
+# never sent on to llama-swap / the model servers: transport headers, and the caller's credentials
+# (their farm key, session cookie), which the model servers have no use for and must not receive.
+_NOT_FORWARDED = frozenset({"host", "content-length", "connection", "authorization", "x-api-key",
+                            "proxy-authorization", "cookie"})
+
+
+def _fwd_params(request):
+    """the query string without a key given as ?api_key= (accepted by the gateway, never sent on)"""
+    return [(k, v) for k, v in request.query_params.multi_items() if k.lower() not in ("api_key", "key")]
+
+
+def _upstream_key() -> str:
+    try:
+        import secrets_vault
+        return secrets_vault.upstream_key()
+    except Exception:
+        return ""
 
 
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE",
@@ -792,7 +823,11 @@ async def proxy(request: Request, path: str):
 
     body = await request.body()
     headers = {k: v for k, v in request.headers.items()
-               if k.lower() not in ("host", "content-length", "connection")}
+               if k.lower() not in _NOT_FORWARDED}
+    _up = _upstream_key()
+    if _up:
+        # the caller's own farm key stays here: model servers get the farm's model-server key
+        headers["authorization"] = f"Bearer {_up}"
 
     req_path = "/" + path
     _scope = _is_model_path(req_path)
@@ -881,7 +916,7 @@ async def proxy(request: Request, path: str):
             _body = _rewrite_form_model(body, _lb_choice["key"])
         upstream_req = client.build_request(
             request.method, f"/{path}", content=_body or None,
-            headers=headers, params=request.query_params)
+            headers=headers, params=_fwd_params(request))
         _cold_key = ((_lb_choice["key"] if _lb_choice else mid)
                      if _scope else "")
         try:

@@ -130,7 +130,9 @@ def _write_key(path, token, name, models, admin=False, unrestricted=True):
         data = yaml.safe_load(f) or {}
     data.setdefault("access_keys", {})[token] = {
         "name": name, "models": models, "admin": admin,
-        "admin_unrestricted": unrestricted}
+        "admin_unrestricted": unrestricted,
+        # features are granted, never assumed: these keys may launch
+        "surfaces": ["serve"]}
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, sort_keys=False)
 

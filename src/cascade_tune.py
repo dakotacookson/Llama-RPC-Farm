@@ -584,9 +584,57 @@ def side_files(model):
     out = {}
     for key, names in (("draft_model", ("model-draft", "spec-draft-model", "md")), ("mmproj", ("mmproj",))):
         raw = next((flags.get(n) or flags.get("--" + n) for n in names if flags.get(n) or flags.get("--" + n)), "")
-        path = os.path.expanduser(str(raw)) if raw and raw is not True else ""
+        path = _local_path(raw)
         if path and os.path.isfile(path):
             out[key] = path
+    return out
+
+
+def _local_path(raw):
+    """a flag's file as this machine reads it: store:// paths resolve to the model store"""
+    if not raw or raw is True:
+        return ""
+    raw = str(raw)
+    try:
+        import path_resolver
+        if raw.startswith(path_resolver.PREFIX):
+            raw = path_resolver.resolve_local(raw)
+    except Exception:
+        pass
+    return os.path.expanduser(raw)
+
+
+def side_names(model):
+    """the side files a model's flags name (draft model, mmproj), as written: what a plan records and compares"""
+    flags = (model or {}).get("flags") or {}
+    out = {}
+    for key, names in (("draft_model", ("model-draft", "spec-draft-model", "md")), ("mmproj", ("mmproj",))):
+        raw = next((flags.get(n) or flags.get("--" + n) for n in names if flags.get(n) or flags.get("--" + n)), "")
+        if raw and raw is not True and not (key == "mmproj" and flags.get("no-mmproj")):
+            out[key] = str(raw)
+    return out
+
+
+def plan_stale(model, plan=None):
+    """why a Cascade plan no longer budgets what the model loads: a draft model or mmproj added, removed or
+    changed after the tune. [] when the plan still fits. Plans from before side files were recorded count as
+    planned without any."""
+    plan = plan if plan is not None else (model or {}).get("cascade_plan")
+    if not plan:
+        return []
+    want = ((plan.get("placement") or {}).get("side")) or {}
+    have = side_names(model)
+    out = []
+    for key, label in (("mmproj", "vision file (mmproj)"), ("draft_model", "draft model")):
+        a, b = want.get(key, ""), have.get(key, "")
+        if a == b:
+            continue
+        if b and not a:
+            out.append(f"the {label} was added after the tune: re-tune so the plan makes room for it")
+        elif a and not b:
+            out.append(f"the {label} was removed after the tune: re-tune to use the room it had")
+        else:
+            out.append(f"the {label} changed after the tune: re-tune")
     return out
 
 
@@ -674,7 +722,7 @@ def placement_of(model):
     """the parts of a model a Cascade plan depends on"""
     return {"llama_bin": str(model.get("llama_bin") or ""), "servers": sorted(model.get("servers") or []),
             "device_order": str(model.get("device_order") or ""), "tensor_split": str(model.get("tensor_split") or ""),
-            "ctx": context_size(model)}
+            "ctx": context_size(model), "side": side_names(model)}
 
 
 def apply_plan(model, plan, machines, labels, scripts):

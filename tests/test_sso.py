@@ -175,8 +175,10 @@ def test_full_sign_in_creates_key_and_session(client, farm):
     (tok, ent), = keys.items()
     assert ent["name"] == "alice@example.com"
     assert ent["groups"] == ["users"] and ent["admin"] is False
-    assert ent["sso"] == {"provider": "idp", "sub": "u-1",
-                          "email": "alice@example.com"}
+    link = dict(ent["sso"])
+    assert link.pop("last_login") >= int(time.time()) - 60
+    assert link == {"provider": "idp", "sub": "u-1", "email": "alice@example.com",
+                    "provider_groups": []}
     me = client.get("/api/auth/me").json()
     assert me["logged_in"] and me["name"] == "alice@example.com"
     assert me["admin"] is False
@@ -388,6 +390,11 @@ def test_admin_test_endpoint(client, farm):
     ({"client_id": ""}, "client ID"),
 ])
 def test_config_validation(farm, patch, msg):
+    import yaml
+    path = settings_store.SETTINGS_FILE
+    data = yaml.safe_load(open(path))
+    data["access_groups"]["staff"].pop("sso", None)   # the group-side link restricts too
+    open(path, "w").write(yaml.safe_dump(data))
     p = dict(sso.config()["providers"][0], **patch)
     with pytest.raises(ValueError, match=msg):
         sso.save_config({"enabled": True, "providers": [p]})
@@ -484,3 +491,161 @@ def test_deleted_group_fails_closed(client, farm):
     _, r = _signin(client, farm)
     assert _err(r) == "config"
     assert not _sso_keys()
+
+
+# ---------------- groups link to single sign-on; people ----------------
+
+def _admin():
+    import app as app_module
+    from fastapi.testclient import TestClient
+    c = TestClient(app_module.app)
+    c.headers["Authorization"] = f"Bearer {ADMIN_KEY}"
+    return c
+
+
+def _set_group_sso(gid, rules):
+    r = _admin().get("/api/views/groups").json()
+    g = next(x for x in r["groups"] if x["id"] == gid)
+    body = dict(g["grants"], sso=rules)
+    assert _admin().post(f"/api/views/groups/{gid}", json=body).status_code == 200
+
+
+def test_provider_group_map_moves_onto_the_group(farm):
+    groups = access.access_groups()
+    assert groups["staff"]["sso"]["links"] == ["idp:eng"]
+    assert sso.config()["providers"][0]["group_map"] == {}
+
+
+def test_a_group_link_puts_people_in_that_group(client, farm):
+    _set_group_sso("staff", {"links": ["idp:eng", "*:ops"]})
+    _signin(client, farm, sub="u-5", email="carol@example.com", groups=["ops"])
+    ent = next(e for e in _sso_keys().values() if e["sso"]["sub"] == "u-5")
+    assert ent["groups"] == ["staff"]
+    assert ent["sso"]["provider_groups"] == ["ops"]
+
+
+def test_an_email_on_a_group_admits_someone_outside_the_allowed_domains(client, farm):
+    _, r = _signin(client, farm, sub="u-6", email="dana@elsewhere.org")
+    assert _err(r) == "not_allowed"
+    _set_group_sso("staff", {"links": ["idp:eng"], "emails": ["dana@elsewhere.org"]})
+    _, r = _signin(client, farm, sub="u-6", email="dana@elsewhere.org")
+    assert r.status_code == 303 and "sso_error" not in r.headers["location"]
+    ent = next(e for e in _sso_keys().values() if e["sso"]["sub"] == "u-6")
+    assert ent["groups"] == ["staff"]
+
+
+def test_group_save_keeps_links_when_the_editor_does_not_send_them(farm):
+    body = {k: v for k, v in access.access_groups()["staff"].items() if k != "sso"}
+    assert _admin().post("/api/views/groups/staff", json=body).status_code == 200
+    assert access.access_groups()["staff"]["sso"]["links"] == ["idp:eng"]
+    r = _admin().post("/api/views/groups/staff", json=dict(body, sso={"links": ["no-colon"]}))
+    assert r.status_code == 400
+
+
+def test_an_invite_binds_to_the_first_sign_in_with_that_email(client, farm):
+    r = _admin().post("/api/auth/sso/users", json={"email": "Eve@outside.net", "groups": ["staff"]})
+    assert r.status_code == 200, r.text
+    (u,) = r.json()["users"]
+    assert u["pending"] and u["provider"] == "*" and u["groups_locked"]
+    # someone else with a different email is not admitted by it
+    _, r = _signin(client, farm, sub="u-7", email="mallory@outside.net")
+    assert _err(r) == "not_allowed"
+    _, r = _signin(client, farm, sub="u-8", email="eve@outside.net", groups=["eng"])
+    assert "sso_error" not in r.headers["location"]
+    (ent,) = [e for e in _sso_keys().values() if e["sso"].get("sub") == "u-8"]
+    assert not ent["sso"].get("pending") and ent["sso"]["provider"] == "idp"
+    assert ent["groups"] == ["staff"] and len(_sso_keys()) == 1
+
+
+def test_an_unverified_email_never_claims_an_invite(client, farm):
+    _admin().post("/api/auth/sso/users", json={"email": "frank@example.com", "groups": ["staff"]})
+    _signin(client, farm, sub="u-9", email="frank@example.com", email_verified=False)
+    assert all(e["sso"].get("pending") for e in _sso_keys().values())
+
+
+def test_locked_groups_do_not_follow_the_provider(client, farm):
+    _signin(client, farm, groups=["eng"])
+    (tok, ent), = _sso_keys().items()
+    assert ent["groups"] == ["staff"]
+    from web_shared import _mask_token
+    r = _admin().post(f"/api/auth/sso/users/{_mask_token(tok)}", json={"groups": ["users"]})
+    assert r.status_code == 200, r.text
+    _signin(client, farm, groups=["eng"])
+    assert _keys()[tok]["groups"] == ["users"] and _keys()[tok]["sso"]["groups_locked"]
+    _admin().post(f"/api/auth/sso/users/{_mask_token(tok)}", json={"groups_locked": False})
+    _signin(client, farm, groups=["eng"])
+    assert _keys()[tok]["groups"] == ["staff"]
+
+
+def test_turning_someone_off_signs_them_out_and_refuses_them(client, farm):
+    _signin(client, farm)
+    (tok, _), = _sso_keys().items()
+    assert client.get("/api/auth/me").json()["logged_in"]
+    from web_shared import _mask_token
+    r = _admin().post(f"/api/auth/sso/users/{_mask_token(tok)}", json={"disabled": True})
+    assert r.status_code == 200 and r.json()["sessions_ended"] == 1
+    assert not client.get("/api/auth/me").json().get("logged_in")
+    assert access.key_record(tok) is None
+    import swap_gateway
+    assert swap_gateway._live(swap_gateway.access_keys().get(tok)) is None
+    _, r = _signin(client, farm)
+    assert _err(r) == "disabled_user"
+    # the key table still has keys, so the farm stays locked (never falls open)
+    assert not access.first_run()
+    _admin().post(f"/api/auth/sso/users/{_mask_token(tok)}", json={"disabled": False})
+    _, r = _signin(client, farm)
+    assert "sso_error" not in r.headers["location"]
+
+
+def test_removing_a_user_or_revoking_their_key_signs_them_out(client, farm):
+    from web_shared import _mask_token
+    _signin(client, farm)
+    (tok, _), = _sso_keys().items()
+    r = _admin().delete(f"/api/auth/sso/users/{_mask_token(tok)}")
+    assert r.status_code == 200 and r.json()["removed"] == 1 and r.json()["sessions_ended"] == 1
+    assert not client.get("/api/auth/me").json().get("logged_in")
+    _signin(client, farm)
+    (tok, _), = _sso_keys().items()
+    r = _admin().post("/api/views/keys/revoke", json={"name": _mask_token(tok)})
+    assert r.status_code == 200
+    assert not client.get("/api/auth/me").json().get("logged_in")
+
+
+def test_removing_a_provider_signs_its_people_out_and_lists_them_for_clean_up(client, farm):
+    _signin(client, farm)
+    assert client.get("/api/auth/me").json()["logged_in"]
+    r = _admin().post("/api/auth/sso/config", json={"enabled": True, "providers": []})
+    assert r.status_code == 200 and r.json()["orphans"] == 1
+    assert not client.get("/api/auth/me").json().get("logged_in")
+    r = _admin().post("/api/auth/sso/users/cleanup")
+    assert r.json()["removed"] == 1 and not _sso_keys()
+
+
+def test_admin_view_reports_health_users_and_known_groups(client, farm):
+    _signin(client, farm, groups=["eng", "ops"])
+    _signin(client, farm, sub="u-x", email="x@nowhere.io")
+    c = _admin().get("/api/auth/sso/config").json()
+    (p,) = c["providers"]
+    assert p["users"] == 1 and p["last_login"] > 0
+    assert p["health"]["last_ok_at"] and p["health"]["last_error"] == sso.ERRORS["not_allowed"]
+    assert c["known_groups"] == {"idp": ["eng", "ops"]}
+    assert p["warnings"] == []
+    assert "client_secret" not in str(c).replace("client_secret_set", "")
+
+
+def test_people_endpoints_need_an_admin(client, farm):
+    c = client
+    c.headers["Authorization"] = f"Bearer {USER_KEY}"
+    assert c.get("/api/auth/sso/users").status_code == 403
+    assert c.post("/api/auth/sso/users", json={"email": "a@b.co", "groups": ["staff"]}).status_code == 403
+
+
+@pytest.mark.parametrize("body,msg", [
+    ({"email": "not-an-email", "groups": ["staff"]}, "email"),
+    ({"email": "a@b.co", "groups": ["nope"]}, "does not exist"),
+    ({"email": "a@b.co"}, "at least one access group"),
+    ({"email": "a@b.co", "groups": ["staff"], "provider": "nope"}, "no single sign-on provider"),
+])
+def test_invite_validation(farm, body, msg):
+    r = _admin().post("/api/auth/sso/users", json=body)
+    assert r.status_code == 400 and msg in r.json()["detail"]

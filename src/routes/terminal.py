@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException, WebSocket
 
 import access
 import settings_store
+from safe_paths import within
 
 try:  # POSIX only
     import fcntl
@@ -219,13 +220,13 @@ def _config() -> dict:
 def _resolve_cwd(path: str, roots: list) -> str:
     if not path:
         path = roots[0]
-    p = os.path.realpath(os.path.expanduser(str(path)))
-    for root in roots:
-        if p == root or p.startswith(root + os.sep):
-            if os.path.isdir(p):
-                return p
-            raise ValueError(f"not a directory: {p}")
-    raise ValueError("cwd is outside the allowed terminal roots")
+    try:
+        p = within(path, roots)
+    except ValueError:
+        raise ValueError("cwd is outside the allowed terminal roots") from None
+    if os.path.isdir(p):
+        return p
+    raise ValueError(f"not a directory: {p}")
 
 
 def _spawn_env() -> dict:

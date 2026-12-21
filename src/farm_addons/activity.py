@@ -119,7 +119,18 @@ def recent(window: float = _WINDOW, allow=None, allow_obsidian=None):
         if ts > max_ts:
             max_ts = ts
         if coll.startswith("obsidian:"):
-            if allow_obsidian is not None and not allow_obsidian:
+            # allow_obsidian: None = every note, else the caller's own vault
+            # space ("People/<person>"); notes outside it are dropped.
+            if allow_obsidian is not None:
+                pre = str(allow_obsidian or "").rstrip("/")
+                if not pre:
+                    continue
+                ev_ids = [i for i in ev_ids
+                          if str(i).startswith(pre + "/")]
+                if not ev_ids:
+                    continue
+                for i in ev_ids:
+                    ids.add(str(i))
                 continue
         else:
             if allow is not None and coll and coll not in allow:

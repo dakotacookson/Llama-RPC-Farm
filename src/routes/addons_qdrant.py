@@ -14,6 +14,7 @@ from typing import Any
 import pydantic
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 import access
 import importlib
@@ -90,9 +91,12 @@ async def graph_providers(request: Request):
     """Graph providers, annotated with whether THIS identity may use them."""
     data = graph.providers()
     for p in data.get("providers", []):
+        # Obsidian: everyone has their own space; other graph providers are
+        # admin tools.
         try:
-            allow = access.request_memory_allow(request, p.get("id"))
-            p["allowed"] = (allow is None) or bool(allow)
+            p["allowed"] = (p.get("id") == "obsidian"
+                            or access.request_memory_allow(
+                                request, p.get("id")) is None)
         except Exception:
             p["allowed"] = False
     return data
@@ -101,16 +105,62 @@ async def graph_providers(request: Request):
 @router.get("/api/addons/memory/access")
 async def memory_access(request: Request):
     """Whether THIS identity may see the Memory tab and which providers."""
-    q = access.request_memory_allow(request, "qdrant")
-    o = access.request_memory_allow(request, "obsidian")
+    # Every person has their own memory in each provider (memory_spaces).
     try:
         admin = bool(access.is_admin(None) or access.first_run())
     except Exception:
         admin = False
-    q_ok = admin or q is None or bool(q)
-    o_ok = admin or o is None or bool(o)
-    return {"admin": admin, "qdrant": bool(q_ok), "obsidian": bool(o_ok),
-            "show": bool(q_ok or o_ok)}
+    return {"admin": admin, "qdrant": True, "obsidian": True, "show": True}
+
+
+def _mem_error(e):
+    import memory_search
+    if isinstance(e, memory_search.Denied):
+        return HTTPException(403, str(e))
+    if isinstance(e, memory_search.NotFound):
+        return HTTPException(404, str(e))
+    return HTTPException(502, str(e))
+
+
+@router.get("/api/addons/memory/sources")
+async def memory_sources(request: Request):
+    """Filter choices for Memory search: all, brain, notes, each collection
+    this caller may see (own, or everyone's for an Unrestricted admin)."""
+    import memory_search
+    return await run_in_threadpool(memory_search.sources, request)
+
+
+@router.get("/api/addons/memory/search")
+async def memory_search_route(request: Request, q: str = "",
+                              source: str = "all", limit: int = 50):
+    import memory_search
+    try:
+        return await memory_search.search(
+            request, q, source, limit,
+            api_key=(access.request_token_from_scope(request.scope)
+                     or access.request_key(request) or ""))
+    except Exception as e:  # noqa: BLE001
+        raise _mem_error(e)
+
+
+@router.get("/api/addons/memory/item")
+async def memory_item(request: Request, id: str):
+    """One memory in full; a chunked document comes back spliced together."""
+    import memory_search
+    try:
+        return await memory_search.get_item(request, id)
+    except Exception as e:  # noqa: BLE001
+        raise _mem_error(e)
+
+
+@router.delete("/api/addons/memory/item")
+async def memory_item_delete(request: Request, id: str):
+    """Delete one memory; a chunked document loses every chunk."""
+    import memory_search
+    try:
+        return await run_in_threadpool(memory_search.delete_item, request, id)
+    except Exception as e:  # noqa: BLE001
+        raise _mem_error(e)
 
 
 @router.get("/api/addons/qdrant/graph")
@@ -145,20 +195,26 @@ def _require_admin():
     raise HTTPException(404, "not found")
 
 
-def _allow(request):
-    """None = all collections; a set (possibly empty) = allowlist."""
+def _allow(request, activity=False):
+    """None = all collections; a set (possibly empty) = allowlist.
+
+    The brain (per-owner files, not a Qdrant collection) is added only for the
+    activity feed, which shows brain events filtered per owner. Raw Qdrant
+    access never gets a collection named "brain" unless it was granted: it
+    would be one collection shared by every key, readable and writable by all."""
     try:
         allow = access.request_qdrant_allow(request)
     except Exception:
         allow = set()
     if allow is not None:
-        # Every identity implicitly owns its Assistant memory collection,
-        # even without an explicit qdrant/memory_pools grant.
+        # allow is already the caller's own collections (memory_spaces); the
+        # assistant collection is added in case Qdrant listing failed.
         try:
             from routes.assistant import _user_collection
             allow = set(allow)
             allow.add(_user_collection(request))
-            allow.add("brain")
+            if activity:
+                allow.add("brain")
         except Exception:
             pass
     return allow
@@ -245,12 +301,13 @@ async def status(request: Request):
 @router.get("/api/addons/qdrant/activity")
 async def qdrant_activity(request: Request):
     """Recently touched memory items (Qdrant points + Obsidian notes)."""
-    allow = _allow(request)
+    allow = _allow(request, activity=True)
     try:
-        oallow = access.request_memory_allow(request, "obsidian")
+        import memory_spaces
+        oprefix = memory_spaces.vault_prefix(request)
     except Exception:
-        oallow = set()
-    return activity.recent(allow=allow, allow_obsidian=oallow)
+        oprefix = ""
+    return activity.recent(allow=allow, allow_obsidian=oprefix)
 
 
 QD_CLIENT_TEMPLATE = """# Qdrant via Llama-RPC-Farm — PROXY ONLY

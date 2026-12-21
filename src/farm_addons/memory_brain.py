@@ -24,6 +24,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from safe_paths import under
 
 try:  # pragma: no cover - fallback only when run outside the package
     from . import config
@@ -965,7 +966,7 @@ def _label(value) -> str:
 
 
 def core_get(owner, label) -> str:
-    path = os.path.join(_dirs(owner)["core"], _label(label) + ".md")
+    path = under(_dirs(owner)["core"], _label(label) + ".md")
     try:
         with open(path, encoding="utf-8") as f:
             return f.read()
@@ -1059,6 +1060,12 @@ def forget_chat(owner, chat_id) -> int:
         return len(ids)
     finally:
         c.close()
+
+
+def forget(owner, rec_id) -> bool:
+    """Delete one memory (the Memory search page): superseded, not erased,
+    so the audit history in the episode files stays intact."""
+    return supersede(owner, rec_id, "user-deleted")
 
 
 def supersede(owner, old_id, by_id) -> bool:

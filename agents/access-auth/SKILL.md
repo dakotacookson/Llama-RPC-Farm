@@ -1,6 +1,6 @@
 ---
 name: access-auth
-description: The access-key identity gate (default-deny middleware, key-vs-IP scoping, admin flags, memory_pools, sessions, bootstrap). Load when editing src/access.py, routes/auth.py, routes/views.py, web_shared.py, access_keys in settings.yaml, or debugging 401/404/visibility/login/setup loops.
+description: The access-key identity gate (default-deny middleware, key-vs-IP scoping, admin flags, per-person memory, sessions, bootstrap). Load when editing src/access.py, routes/auth.py, routes/views.py, web_shared.py, access_keys in settings.yaml, or debugging 401/404/visibility/login/setup loops.
 area: backend/access
 files:
   - src/access.py
@@ -11,7 +11,7 @@ files:
   - docs/access.md
   - tests/test_access_gate.py
   - tests/test_auth_bootstrap.py
-  - tests/test_memory_pools.py
+  - tests/test_memory_spaces.py
 ---
 
 # Access & auth — key identity and the default-deny gate
@@ -63,11 +63,10 @@ model-list filter.
   exposes both spellings (`unrestricted` / legacy `admin_unrestricted`).
 - **`private: true` composes after scoping** and can only narrow
   (`config_loader._is_private_visible`, `src/config_loader.py:480-516`).
-- **`memory_pools` is the current memory grant.** Flat list `"*"` or
-  `["qdrant:<c>","obsidian:<v>"]`; legacy `memory:`/`qdrant:` still parsed
-  (`src/access.py:221-264`). `request_memory_allow` derives per-provider grants
-  (`417-440`). Absent/empty = no memory access; admin = all. The Memory tab
-  hides when `/api/addons/memory/access` says none.
+- **No memory grants: memory is per person.** `memory_pools` and the legacy
+  `memory:`/`qdrant:` fields are ignored; `request_memory_allow` delegates to
+  `memory_spaces` (own collections, or `None` for the console / an admin with
+  the Unrestricted chip on, the management view). See addons-memory.
 - **Session cookies are vault-backed and restart-safe.** `farm_session` →
   `WEB_SESSION_<sid>` → login's mapped key (`src/access.py:311-354`). The cookie
   is HttpOnly/SameSite=Lax; `secure` is derived from a trusted HTTPS proxy or
@@ -96,7 +95,7 @@ model-list filter.
 3. Set the relevant contextvar in `restrict_scope_from_key` (if the grant is
    per-request) or read the record in the route.
 4. Surface it in `GET /api/views` and the Access tab; add a `test_*` to
-   `tests/test_memory_pools.py`-style isolated settings tests.
+   `tests/test_memory_spaces.py`-style isolated settings tests.
 
 ### Add a public endpoint
 
@@ -124,7 +123,7 @@ Never put a raw key in a skills URL; derived tokens use
 
 ```bash
 .venv/bin/python -m py_compile src/access.py src/routes/auth.py src/routes/views.py src/web_shared.py
-.venv/bin/python -m pytest tests/test_access_gate.py tests/test_auth_bootstrap.py tests/test_memory_pools.py tests/test_selfservice.py
+.venv/bin/python -m pytest tests/test_access_gate.py tests/test_auth_bootstrap.py tests/test_memory_spaces.py tests/test_selfservice.py
 ```
 
 ## Sync obligations

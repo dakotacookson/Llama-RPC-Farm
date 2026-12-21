@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -11,10 +11,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY requirements.txt ./
-RUN pip install --retries 5 --timeout 60 -r requirements.txt
+COPY requirements-lock.txt ./
+RUN pip install --retries 5 --timeout 60 --require-hashes -r requirements-lock.txt
 
 COPY . .
+RUN python scripts/fetch_vendor_assets.py
 
 RUN chmod +x scripts/*.sh docker/*.sh || true
 VOLUME ["/data"]

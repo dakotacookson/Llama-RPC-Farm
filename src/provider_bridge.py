@@ -14,6 +14,7 @@ import litellm
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from public_errors import public_error
 
 app = FastAPI(title="Farm provider bridge")
 _started = False
@@ -44,7 +45,12 @@ async def models(request: Request):
             return JSONResponse({"error": r.text}, status_code=r.status_code)
         return r.json()
     except Exception as e:  # noqa: BLE001
-        return JSONResponse({"error": str(e)}, status_code=502)
+        return JSONResponse({"error": public_error(e, "Anthropic request failed")}, status_code=502)
+
+
+_ROUTING_FIELDS = frozenset({"api_base", "base_url", "api_key", "custom_llm_provider", "api_version",
+                             "extra_headers", "headers", "client", "organization", "deployment_id",
+                             "model_list", "proxy", "litellm_params", "mock_response", "timeout"})
 
 
 @app.post("/v1/chat/completions")
@@ -58,6 +64,10 @@ async def chat(request: Request):
         return JSONResponse({"error": {"message": "model is required"}}, status_code=400)
     if not key:
         return JSONResponse({"error": {"message": "Anthropic API key is required"}}, status_code=401)
+    # the bridge only ever talks to Anthropic with the caller's key: drop anything in the body that would
+    # send the request elsewhere or with other credentials (litellm honours these as keyword arguments)
+    for k in [k for k in body if str(k).lower() in _ROUTING_FIELDS or str(k).lower().startswith(("api_", "aws_", "vertex_"))]:
+        body.pop(k, None)
     if not body.get("max_tokens"):
         body["max_tokens"] = 4096
     try:
@@ -70,7 +80,7 @@ async def chat(request: Request):
         if not stream:
             return JSONResponse(resp.model_dump() if hasattr(resp, "model_dump") else resp)
     except Exception as e:  # noqa: BLE001
-        return JSONResponse({"error": {"message": str(e)}}, status_code=502)
+        return JSONResponse({"error": {"message": public_error(e, "Anthropic request failed")}}, status_code=502)
 
     async def gen():
         try:
@@ -79,7 +89,7 @@ async def chat(request: Request):
                 yield "data: " + json.dumps(data, default=str) + "\n\n"
             yield "data: [DONE]\n\n"
         except Exception as e:  # noqa: BLE001
-            yield "data: " + json.dumps({"error": {"message": str(e)}}) + "\n\n"
+            yield "data: " + json.dumps({"error": {"message": public_error(e, "Anthropic stream failed")}}) + "\n\n"
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream",

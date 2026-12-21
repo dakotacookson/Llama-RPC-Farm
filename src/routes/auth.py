@@ -524,6 +524,9 @@ async def auth_bootstrap(l: FirstLoginIn, request: Request,
         # (a web login or an access key). After that it is admin/console-only.
         if not (access.gate_open() and access.view_allow() is None):
             raise HTTPException(404, "not found")
+    elif not access.setup_peer_ok(request.client.host if request.client else ""):
+        # a brand-new farm is claimed from this machine or the private network only
+        raise HTTPException(403, "set this farm up from its own network")
     name = (l.username or "").strip()
     if not name or not l.password:
         raise HTTPException(400, "username and password required")

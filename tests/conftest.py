@@ -82,6 +82,26 @@ def _isolate_settings_store(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_vault(monkeypatch, tmp_path):
+    """Per-person vault spaces are created on demand: point them at a tmp
+    vault so no test makes folders in a real Obsidian vault."""
+    import memory_spaces
+    vault = tmp_path / "obsidian-vault"
+    vault.mkdir(exist_ok=True)
+    monkeypatch.setattr(memory_spaces, "vault_root", lambda: str(vault))
+    memory_spaces._PERSON_CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_activity_log(monkeypatch, tmp_path):
+    """The memory activity feed lives in ~/.llama-rpc-farm: keep tests (and
+    activity.reset()) away from the live log."""
+    from farm_addons import activity
+    monkeypatch.setattr(activity, "_PATH", str(tmp_path / "activity.jsonl"))
+    monkeypatch.setattr(activity, "_REV_PATH", str(tmp_path / "activity.rev"))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_farm_addons(monkeypatch, tmp_path):
     """Never let tests write into the live Farm Addons stores.
 
@@ -124,3 +144,23 @@ def _reset_login_throttle():
     except Exception:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_live_swap_push_from_access_saves(monkeypatch):
+    """Access saves rebuild llama-swap's config in a background thread (routes.views._access_save_autopush).
+    In a test that rebuild would write the developer's LIVE llama-swap config, so it is a no-op here."""
+    try:
+        import routes.views as _views
+        monkeypatch.setattr(_views, "_access_save_autopush", lambda: None)
+    except Exception:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _no_real_upstream_key(monkeypatch):
+    """Config pushes in tests build the secrets sidecar, which asks the vault for the farm's
+    model-server key; unpatched, the first one minted a key into the real .env encrypted with the
+    test's vault key. A fixed cached key keeps tests away from the real vault."""
+    import secrets_vault
+    monkeypatch.setattr(secrets_vault, "_UPSTREAM_KEY", "sk-farm-up-tests")

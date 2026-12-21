@@ -19,6 +19,8 @@ from swap_apply import apply_swap_config
 import settings_store
 from settings_store import _dump_settings_yaml_preserving, _load_settings_yaml_preserving, _view_name_for_ip
 from web_shared import _access_filter_models
+from public_errors import public_error
+from safe_paths import within
 
 
 def _notify_models_changed():
@@ -62,6 +64,7 @@ class VariantIn(pydantic.BaseModel):
 class ModelConfigIn(pydantic.BaseModel):
     model_id: str
     original_model_id: str = ""  # set when renaming: old file is removed after save
+    loaded_updated: str = ""     # the 'updated' stamp the editor loaded; a newer file on disk refuses the save
     name: str = ""
     base_path: str = ""
     tensor_split_mode: str = "auto"   # auto | fit | split (manual is legacy -> fit)
@@ -375,11 +378,34 @@ def _keep_variant_plans(mid, data):
             v["flags"] = cascade_tune.strip_plan_flags(v["flags"], plan.get("ot_rules") or []) or None
 
 
+def _stale_edit(m) -> str:
+    """'' unless the editor loaded an older copy than the file on disk: a save from a stale editor (opened before a
+    tune or another edit saved) would write the old values back over the newer ones"""
+    seen = (m.loaded_updated or "").strip()
+    if not seen:
+        return ""
+    src = (m.original_model_id or m.model_id or "").strip()
+    try:
+        path = cfg._model_path(src)
+        with open(path, encoding="utf-8") as f:
+            import yaml as _yaml
+            now = str((_yaml.safe_load(f) or {}).get("updated") or "")
+    except (OSError, ValueError):
+        return ""
+    if now and now > seen:
+        return (f"'{src}' changed since you opened it (saved {now}, e.g. by a Tune or another editor): "
+                f"reopen it to see the new values, then make your change again")
+    return ""
+
+
 @router.post("/api/models")
 async def save_model(m: ModelConfigIn, request: Request):
     mid = (m.model_id or "").strip()
     if not mid:
         raise HTTPException(status_code=400, detail="model_id is required")
+    stale = _stale_edit(m)
+    if stale:
+        raise HTTPException(status_code=409, detail=stale)
     import cascade_tune
     try:
         cascade_tune.check_servable({"llama_bin": m.llama_bin, "flags": m.flags or {}})
@@ -387,7 +413,10 @@ async def save_model(m: ModelConfigIn, request: Request):
         raise HTTPException(status_code=400, detail=str(e))
     # Snapshot the on-disk variant labels BEFORE saving so we can tell which
     # variants this request just created (and grant only those).
-    _model_file = os.path.join(cfg.MODELS_DIR, f"{mid}.yaml")
+    try:
+        _model_file = cfg._model_path(mid)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid model id") from None
     _existed = os.path.exists(_model_file)
     _existing_labels = set()
     if _existed:
@@ -443,7 +472,7 @@ async def save_model(m: ModelConfigIn, request: Request):
     if not _access.gate_open() and not (m.original_model_id or "").strip():
         try:
             import yaml as _yaml
-            with open(os.path.join(cfg.MODELS_DIR, f"{mid}.yaml"),
+            with open(_model_file,
                       "r", encoding="utf-8") as _f:
                 disk_variants = (_yaml.safe_load(_f) or {}).get(
                     "variants") or []
@@ -516,6 +545,7 @@ async def save_model(m: ModelConfigIn, request: Request):
                             detail="Load balancing needs selected hardware on at least one machine")
     try:
         data = m.model_dump()
+        data.pop("loaded_updated", None)
         data["llama_bins"] = {k: str(v).strip() for k, v in (data.get("llama_bins") or {}).items()
                               if isinstance(k, str) and str(v or "").strip()}
         if not data["llama_bins"]:
@@ -678,7 +708,7 @@ async def cleanup_models():
                 os.remove(path)
                 deleted.append(fname)
         except Exception as e:
-            errors.append(f"{os.path.basename(path)}: {e}")
+            errors.append(f"{os.path.basename(path)}: " + public_error(e, "could not clean up"))
     if deleted:
         await apply_swap_config("model cleanup")
         _notify_models_changed()
@@ -724,9 +754,11 @@ async def delete_scanned_file(delete_file: bool = False, path: str = ""):
     local = path_resolver.resolve_local(path)
     store_name = path[len(path_resolver.PREFIX):].split("/")[0]
     root = path_resolver.resolve_local(f"store://{store_name}")
-    norm_local = os.path.normpath(local)
-    norm_root = os.path.normpath(root)
-    if not norm_local.startswith(norm_root):
+    try:
+        local = within(local, [root])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="path outside store roots") from None
+    if local == os.path.realpath(root):
         raise HTTPException(status_code=400, detail="path outside store roots")
 
     files = await run_in_threadpool(
@@ -739,7 +771,7 @@ async def delete_scanned_file(delete_file: bool = False, path: str = ""):
     try:
         await run_in_threadpool(os.remove, local)
     except OSError as e:
-        return {"deleted": [], "errors": [str(e)]}
+        return {"deleted": [], "errors": [public_error(e, "could not delete file")]}
     return {"deleted": [local], "errors": []}
 
 

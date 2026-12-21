@@ -78,6 +78,43 @@ def test_variant_tune_runs_on_a_scratch_copy_and_writes_the_winner_back(monkeypa
     tuner._JOBS.pop(job, None)
 
 
+def test_a_config_tuned_from_its_editor_hands_the_result_back_and_saves_nothing(monkeypatch):
+    """Tune inside the config editor: the editor's unsaved values are tuned, the result comes back for its
+    fields, and the saved model is not touched"""
+    saved = _base()
+    store = {"m": saved}
+    monkeypatch.setattr(tuner.cfg, "get_model", lambda mid: (dict(store[mid]) if mid in store else None))
+    monkeypatch.setattr(tuner.cfg, "save_model", lambda mid, d: store.__setitem__(mid, dict(d, model_id=mid)))
+    monkeypatch.setattr(tuner.cfg, "delete_model", lambda mid: store.pop(mid, None))
+    monkeypatch.setattr(rpc_manager, "_split_servers",
+                        lambda servers, master_name=None: ({"name": "box-a"}, [{"name": "box-b"}]))
+    started = {}
+    monkeypatch.setattr(tuner.threading, "Thread", lambda target, args, daemon: type(
+        "T", (), {"start": lambda self: started.update(target=target, args=args)})())
+    form = _base()
+    form["variants"][0]["flags"] = {"ctx-size": 131072}            # edited in the editor, not saved
+    tuner.start_tune("m", port=18503, form_model=form, variant="big")
+    job = tuner.variant_job_id("m", "big")
+    assert store[job]["flags"]["ctx-size"] == 131072               # the editor's values are what is tuned
+    assert "form_base" not in tuner.job_status(job)
+
+    def fake_worker(mid, target, port, mtp):
+        store[mid]["flags"]["ubatch-size"] = 512
+        with tuner._JOB_LOCK:
+            tuner._JOBS[mid].update(winner={"tps": 30})
+    monkeypatch.setattr(tuner, "_tune_worker", fake_worker)
+    import swap_manager
+    monkeypatch.setattr(swap_manager, "push_scripts", lambda: pytest.fail("pushed an unsaved result"))
+    tuner._variant_tune_worker(*started["args"])
+    st = tuner.job_status(job)
+    assert st["state"] == "done"
+    assert st["winner"]["apply"]["flags"] == {"ctx-size": 131072, "ubatch-size": 512}
+    assert st["winner"]["apply"]["label"] == "big"
+    assert store["m"] == saved                                      # nothing saved
+    assert job not in store
+    tuner._JOBS.pop(job, None)
+
+
 def test_variant_job_stays_running_until_the_winner_is_saved(monkeypatch):
     job = "m__tune_tmp_v_x"
     tuner._JOBS[job] = {"model_id": job, "state": "running", "writeback": True, "log": [],
@@ -336,3 +373,19 @@ def test_cascade_plan_applies_the_main_machines_threads(monkeypatch):
     out = cascade_tune.apply_plan({"flags": {"threads": 8, "cpu-mask": 255}, "servers": ["box-b"]},
                                   plan, [m], {}, {})
     assert out["flags"].get("threads") == 10 and "cpu-mask" not in out["flags"]
+
+
+def test_a_stale_editor_cannot_save_over_a_newer_tune(tmp_path, monkeypatch):
+    """an editor opened before a Tune saved must not write its old copy back: the save is refused with a reason"""
+    from routes import models as model_routes
+    monkeypatch.setattr(model_routes.cfg, "_model_path", lambda mid: str(tmp_path / f"{mid}.yaml"))
+    (tmp_path / "m.yaml").write_text("model_id: m\nupdated: '2026-12-15T22:02:02'\n", encoding="utf-8")
+    old = model_routes.ModelConfigIn(model_id="m", loaded_updated="2026-12-15T21:30:00")
+    assert "changed since you opened it" in model_routes._stale_edit(old)
+    fresh = model_routes.ModelConfigIn(model_id="m", loaded_updated="2026-12-15T22:02:02")
+    assert model_routes._stale_edit(fresh) == ""
+    # no stamp (a new model, or an API client that does not send one): not checked
+    assert model_routes._stale_edit(model_routes.ModelConfigIn(model_id="m")) == ""
+    # a rename checks the file being renamed
+    ren = model_routes.ModelConfigIn(model_id="m2", original_model_id="m", loaded_updated="2026-12-15T21:30:00")
+    assert model_routes._stale_edit(ren)

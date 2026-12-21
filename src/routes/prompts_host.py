@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse, Response
 
 import access
 from farm_addons import prompts
+from safe_paths import under
 
 router = APIRouter()
 _BLOCKED = {".git", ".hg", ".svn"}
@@ -90,10 +91,10 @@ def build_manifest(allowed=None) -> dict:
 def _resolve(path: str) -> str:
     if any(seg in _BLOCKED for seg in path.replace("\\", "/").split("/")):
         raise HTTPException(404, "not found")
-    root = _root()
-    target = os.path.realpath(os.path.join(root, path))
-    if target != root and not target.startswith(root + os.sep):
-        raise HTTPException(404, "not found")
+    try:
+        target = under(_root(), path)
+    except ValueError:
+        raise HTTPException(404, "not found") from None
     if not os.path.isfile(target):
         raise HTTPException(404, "not found")
     return target

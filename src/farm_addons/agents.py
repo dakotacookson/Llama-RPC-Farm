@@ -8,7 +8,6 @@ catalogued or shared unless an admin creates it.
 """
 from __future__ import annotations
 
-import hashlib
 import io
 import os
 import re
@@ -20,6 +19,7 @@ from pathlib import Path
 import yaml
 
 from . import config
+from owner_ids import owner_id as _owner_id
 
 _NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -286,7 +286,7 @@ def is_builtin(slug: str) -> bool:
 
 
 def owner_id(token: str) -> str:
-    return hashlib.sha256(("agents:" + (token or "")).encode("utf-8")).hexdigest()[:16]
+    return _owner_id(token or "", "agents")
 
 
 def _owners_load() -> dict:
@@ -412,20 +412,10 @@ def memory_for(slug: str, isolated: bool = True) -> dict:
 
 
 def ensure_memory(slug: str) -> None:
-    """Create the agent's Obsidian folder. Brain/Qdrant partitions are lazy."""
-    slug = str(slug or "").strip()
-    if not slug:
-        return
-    try:
-        from . import obsidian
-        vault = str(obsidian.settings().get("vault_dir") or "").strip()
-        if vault and os.path.isdir(vault):
-            base = os.path.realpath(os.path.join(vault, "Agents"))
-            path = os.path.realpath(os.path.join(base, slug))
-            if path.startswith(base + os.sep):
-                os.makedirs(path, exist_ok=True)
-    except Exception:
-        pass
+    """Agent memory is per person: the Obsidian folder (Agents/<slug> inside
+    the person's own vault space) and the Qdrant collection are created when
+    that person's agent first writes, never shared at the vault root."""
+    return None
 
 
 def _profile(slug: str, text: str) -> dict:

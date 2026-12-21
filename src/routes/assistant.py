@@ -65,6 +65,14 @@ from farm_addons.manager import manager as mcp_manager
 from farm_addons import item_groups
 from farm_addons.aggregator import tool_is_destructive
 from routes import skills_host
+from public_errors import public_error
+from safe_paths import local_import_roots, under, within
+from owner_ids import owner_id
+
+
+def _mcp_field(obj, name, default=None):
+    from farm_addons.mcp_compat import field
+    return field(obj, name, default)
 
 
 def _require_enabled():
@@ -133,23 +141,14 @@ def _req_key(request) -> str:
 
 
 def _owner(request: Request) -> str:
-    tok = (access.request_key(request)
-           or access.request_token_from_scope(request.scope) or "").strip()
-    if tok:
-        return hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
-    return "console"
+    import memory_spaces
+    return memory_spaces.owner_for_request(request)
 
 
 def _login_name(request: Request) -> str:
-    """Human identity for the per-user memory collection."""
-    name = ""
-    try:
-        name = (access.session_user() or "").strip()
-    except Exception:
-        name = ""
-    if not name:
-        rec = access.current_key_record() or {}
-        name = str(rec.get("name") or "").strip()
+    """Human identity for the per-user memory collection and sandbox: one per
+    person, never shared by two keys with the same name (access.person_name)."""
+    name = access.person_name(request)
     if not name:
         tok = (access.request_key(request)
                or access.request_token_from_scope(request.scope) or "").strip()
@@ -820,7 +819,10 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
         for p in out:
             aid = str(p.get("id") or "").strip()
             if aid:
-                p["memory"] = _agent_mem_store.memory_for(aid, _agent_mem_store.isolation(aid))
+                import memory_spaces
+                p["memory"] = memory_spaces.personal_agent_memory(
+                    _agent_mem_store.memory_for(aid, _agent_mem_store.isolation(aid)),
+                    owner)
                 p["prompt_sections"] = _agent_mem_store.prompt_sections(aid)
     except Exception:
         pass
@@ -1005,7 +1007,8 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             "models": models,
             "model_contexts": contexts,
             "kind": str(p.get("kind") or "openai")[:40],
-            "internal": bool(p.get("internal")),
+            # only the farm's own Anthropic bridge is internal; the flag never comes from the caller alone
+            "internal": _is_bridge(base),
             "context": max(1024, min(1048576,
                 int(p.get("context") or 32768))),
         })
@@ -1023,6 +1026,79 @@ def _public_providers(owner: str, key: str = "") -> list:
     return out
 
 
+_FARM_ADDR_CACHE = {"at": 0.0, "ips": frozenset()}
+
+
+def _farm_addresses() -> frozenset:
+    """every address of this host and of the farm's machines (cached a minute)"""
+    import socket
+    import time as _t
+    if _t.time() - _FARM_ADDR_CACHE["at"] < 60:
+        return _FARM_ADDR_CACHE["ips"]
+    out = set()
+    try:
+        import config_loader as _cfg
+        for m in _cfg.machines.all():
+            for k in ("ip", "rdma_ip"):
+                v = str((m or {}).get(k) or "").strip()
+                if v:
+                    try:
+                        out.update(i[4][0].split("%")[0] for i in socket.getaddrinfo(v, None))
+                    except OSError:
+                        out.add(v)
+    except Exception:
+        pass
+    try:
+        import psutil
+        for addrs in psutil.net_if_addrs().values():
+            out.update(a.address.split("%")[0] for a in addrs
+                       if a.family in (socket.AF_INET, socket.AF_INET6))
+    except Exception:
+        try:
+            out.update(i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None))
+        except OSError:
+            pass
+    _FARM_ADDR_CACHE.update(at=_t.time(), ips=frozenset(out))
+    return _FARM_ADDR_CACHE["ips"]
+
+
+def _is_bridge(base_url) -> bool:
+    """the farm's own Anthropic bridge (it holds no models of its own; it forwards to Anthropic)"""
+    return str(base_url or "").strip().rstrip("/") == PROVIDER_BRIDGE_BASE.rstrip("/")
+
+
+def _provider_target_refused(base_url: str, key: str) -> str:
+    """Why a NON-ADMIN's own provider may not use this URL, or "". The farm sends those requests itself,
+    so a URL at this host (llama-swap, the gateway's keyless console path) or at a farm machine's
+    llama-server would reach every model and skip the key's model grants and quotas. Checked at save,
+    at discovery and again at every use (the name may resolve elsewhere later). Admins are not limited."""
+    import ipaddress
+    import socket
+    import urllib.parse
+    if not key:
+        return ""            # the console on this host
+    rec = access.key_record(key)
+    if rec and rec.get("admin"):
+        return ""
+    try:
+        host = urllib.parse.urlsplit(str(base_url or "")).hostname or ""
+    except ValueError:
+        return "the provider URL is not valid"
+    if not host:
+        return "the provider URL has no host"
+    try:
+        ips = {ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(host, None)}
+    except (OSError, ValueError):
+        return ""            # does not resolve: the request fails on its own
+    farm = _farm_addresses()
+    for ip in ips:
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast \
+                or str(ip) in farm:
+            return ("a provider may not point at this farm or one of its machines: "
+                    "use the farm's models directly (ask an admin for access)")
+    return ""
+
+
 def _provider_for_model(owner: str, key: str, model_id: str,
                         extra=None):
     mid = str(model_id or "")
@@ -1038,11 +1114,13 @@ def _provider_for_model(owner: str, key: str, model_id: str,
         models, contexts = _provider_model_details(p)
         if model not in models:
             continue
+        if not _is_bridge(p.get("base_url")) and _provider_target_refused(p.get("base_url"), key):
+            return None
         return {"id": pid, "model": model,
                 "base_url": str(p.get("base_url") or "").rstrip("/"),
                 "api_key": str(p.get("api_key") or ""),
                 "kind": str(p.get("kind") or "openai"),
-                "internal": bool(p.get("internal")),
+                "internal": _is_bridge(p.get("base_url")),
                 "context": int(contexts.get(model) or p.get("context") or 32768)}
     return None
 
@@ -1361,7 +1439,7 @@ async def _continue_harness_run(c, request, settings, owner, key):
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:  # noqa: BLE001
-                    last = str(e)
+                    last = public_error(e, "model call failed")
                     _alog("continue_harness_failed model=%s error=%s",
                           tid, last[:300], level=logging.WARNING)
                     if committed:
@@ -1407,7 +1485,7 @@ async def _continue_harness_run(c, request, settings, owner, key):
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
-                err = str(e)
+                err = public_error(e, "model call failed")
             finally:
                 _CM_READ_TIMEOUT.reset(_rtok)
                 _CM_DISABLE.reset(tok)
@@ -3536,6 +3614,11 @@ async def assistant_provider_catalog(request: Request):
 
 @router.put("/api/assistant/providers")
 async def put_assistant_providers(k: ProvidersIn, request: Request):
+    for p in (k.providers or []):
+        why = isinstance(p, dict) and not _is_bridge(p.get("base_url")) and await run_in_threadpool(
+            _provider_target_refused, p.get("base_url"), _store_key(request))
+        if why:
+            raise HTTPException(400, f"{p.get('name') or p.get('id') or 'provider'}: {why}")
     _save_providers(_owner(request), _store_key(request), k.providers or [])
     return {"ok": True,
             "providers": _public_providers(_owner(request),
@@ -3554,20 +3637,30 @@ async def discover_assistant_provider(k: ProviderDiscoverIn, request: Request):
     base = str(k.base_url or "").strip().rstrip("/")
     if not base.startswith(("http://", "https://")):
         raise HTTPException(400, "base_url must be http(s)")
+    why = await run_in_threadpool(_provider_target_refused, base, _store_key(request))
+    if why:
+        raise HTTPException(400, why)
     key = str(k.api_key or "").strip()
     headers = {"accept": "application/json"}
     if key:
         headers["authorization"] = "Bearer " + key
         headers["x-api-key"] = key
-    if "anthropic.com" in base:
+    from urllib.parse import urlsplit as _urlsplit
+    _host = (_urlsplit(base).hostname or "").lower()
+    if _host == "anthropic.com" or _host.endswith(".anthropic.com"):
         headers["anthropic-version"] = "2023-06-01"
     errors = []
+    # a non-admin's discovery runs from the farm: the transport error text
+    # (refused / timed out / reset) would make it a LAN port scanner, so they
+    # see only that it could not connect
+    _rec = access.key_record(_store_key(request)) if _store_key(request) else None
+    _detail = (not _store_key(request)) or bool(_rec and _rec.get("admin"))
     async with httpx.AsyncClient(timeout=15.0) as client:
         for url in _openai_models_urls(base):
             try:
                 r = await client.get(url, headers=headers)
             except Exception as e:  # noqa: BLE001
-                errors.append(f"{url}: {e}")
+                errors.append(f"{url}: {e}" if _detail else f"{url}: could not connect")
                 continue
             if r.status_code != 200:
                 errors.append(f"{url}: HTTP {r.status_code}")
@@ -3847,7 +3940,7 @@ def _memory_state():
             return False, "Qdrant is stopped"
         return True, ""
     except Exception as e:  # noqa: BLE001
-        return False, str(e)[:200]
+        return False, public_error(e, "Qdrant check failed")
 
 
 def _prompts_context(request: Request) -> list:
@@ -3948,7 +4041,7 @@ def _context(request: Request) -> dict:
                             for p in (getattr(c, "prompts", None) or [])][:50],
                 "tools": [{"name": getattr(t, "name", ""),
                            "description": (getattr(t, "description", "") or "")[:200],
-                           "inputSchema": (getattr(t, "inputSchema", None)
+                           "inputSchema": (_mcp_field(t, "inputSchema")
                                            or {"type": "object",
                                                "properties": {}})}
                           for t in (c.tools or [])],
@@ -3956,7 +4049,10 @@ def _context(request: Request) -> dict:
     except Exception:
         pass
 
-    qallow = access.request_qdrant_allow(request)
+    # The chat's collection picker offers only the caller's own collections,
+    # admins included: chats never recall another person's memory.
+    import memory_spaces
+    qallow = memory_spaces.owned_collections(request)
     mem_available, mem_reason = _cached_status("memory", _memory_state, 8.0)
     user_coll = _user_collection(request)
     try:
@@ -4260,22 +4356,28 @@ def _rrf(lists, k=60):
     return [items[key] for key in sorted(scores, key=lambda x: -scores[x])]
 
 
-def _qdrant_lane_ok(collection, request) -> bool:
-    """Enforce memory_pools qdrant grants for any vector lane."""
+def _may_index_into(request, collection) -> bool:
+    """A code index may go into a new collection or one the caller owns,
+    never into (and so rebuild) another person's."""
     coll = str(collection or "").strip()
     if not coll:
-        return False
-    try:
-        allow = access.request_qdrant_allow(request)
-    except Exception:
-        allow = None
-    if allow is None:
         return True
+    import memory_spaces
     try:
-        uc = _user_collection(request)
+        exists = coll in qdrant.collections()
+    except Exception:  # noqa: BLE001
+        exists = True
+    return not exists or memory_spaces.owns_collection(request, coll)
+
+
+def _qdrant_lane_ok(collection, request) -> bool:
+    """A vector lane reads only the caller's own collections, admin or not:
+    chats never recall another person's memory (memory_spaces)."""
+    import memory_spaces
+    try:
+        return memory_spaces.owns_collection(request, collection)
     except Exception:
-        uc = ""
-    return coll in allow or (bool(uc) and coll == uc)
+        return False
 
 
 async def _recall(collection: str, model: str, query: str, k: int,
@@ -8856,10 +8958,13 @@ async def _execute_tool_text(name, args, spec, user, session,
         workspace = str(args.get("workspace") or "").strip()
         if not workspace:
             return "[error] workspace is required"
+        coll_arg = str(args.get("collection") or "").strip()
+        if not _may_index_into(request, coll_arg):
+            return f"[error] collection '{coll_arg}' is not yours"
         try:
             from farm_addons import memory_code
             res = await memory_code.index_codebase(
-                owner, workspace, str(args.get("collection") or ""),
+                owner, workspace, coll_arg,
                 str(spec.get("model") or ""), api_key=_req_key(request))
             return json.dumps(res, ensure_ascii=False)[:_TOOL_RAW_CAP]
         except Exception as e:  # noqa: BLE001
@@ -8991,7 +9096,7 @@ async def _execute_tool_text(name, args, spec, user, session,
                 model_eval=bool(args.get("model_eval", True))))
         return json.dumps({"error": "unknown learning tool"})
     if kind == "brain":
-        from farm_addons import memory_backends
+        from farm_addons import memory_backends  # noqa: F401
         tool = spec.get("tool")
         if tool == "brain_extract":
             from farm_addons import memory_extract
@@ -11627,10 +11732,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             try:
                 task.result()
             except Exception as e:  # noqa: BLE001
-                import traceback
-                detail = type(e).__name__ + ": " + (str(e) or "(no message)")
-                _alog("stream_task_failed error=%s trace=%s", detail,
-                      traceback.format_exc()[-4000:])
+                detail = public_error(e, "error", "stream_task_failed")
                 final = f"Tool loop failed: {detail}"
                 # A failed turn must not leave its workers running.
                 try:
@@ -12202,9 +12304,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                     owner, key, user, harness_model, _retry=False):
                 yield chunk
             return
-        _alog("backend_local_error backend=%s error=%s", backend_id,
-              str(e)[:400], level=logging.WARNING)
-        yield _sse({"error": type(e).__name__ + ": " + str(e)})
+        yield _sse({"error": public_error(e, "local backend failed", "backend_local_error " + str(backend_id))})
         completed = True
     finally:
         try:
@@ -12658,7 +12758,7 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            yield _sse({"error": type(e).__name__ + ": " + str(e)})
+            yield _sse({"error": public_error(e, "model call failed")})
             completed = True
         finally:
             if completed and not local_done:
@@ -13822,9 +13922,10 @@ def _native_artifact_path(rel: str) -> tuple[str, str]:
     clean = str(rel or "").replace("\\", "/").lstrip("/")
     if not clean or ".." in clean.split("/"):
         raise HTTPException(400, "invalid artifact path")
-    full = os.path.realpath(os.path.join(base, clean))
-    if full != base and not full.startswith(base + os.sep):
-        raise HTTPException(400, "invalid artifact path")
+    try:
+        full = under(base, clean)
+    except ValueError:
+        raise HTTPException(400, "invalid artifact path") from None
     return base, full
 
 
@@ -14030,9 +14131,15 @@ async def companion_pair_qr(code: str):
 
 @router.get("/companion/pair")
 async def companion_pair_page(code: str = ""):
-    import html
-    safe = html.escape(str(code or ""))
-    deep = "llamafarm-companion://connect?pair=" + safe
+    # Only a code this farm issued is echoed into the page (taken from the
+    # farm's own table, never the request string), and the JSON is made safe
+    # for a <script> block: json.dumps alone leaves "</script>" intact.
+    known = next((k for k in list(_PAIR_CODES) if k == str(code or "")), "")
+    pin = str(_PAIR_CODES.get(known, {}).get("pin") or "") if known else ""
+
+    def _js(v: str) -> str:
+        return (json.dumps(v).replace("<", "\\u003c").replace(">", "\\u003e")
+                .replace("&", "\\u0026"))
     # The deep link is completed with the farm base by JS after load.
     return HTMLResponse("""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -14055,8 +14162,7 @@ var link = "llamafarm-companion://connect?url=" + encodeURIComponent(base)
   + (pin ? "&pin=" + encodeURIComponent(pin) : "");
 document.getElementById("open").href = link;
 setTimeout(function(){ location.href = link; }, 250);
-</script></body></html>""" % (json.dumps(str(code or "")),
-          json.dumps(str(_PAIR_CODES.get(code, {}).get("pin") or ""))))
+</script></body></html>""" % (_js(known), _js(pin)))
 
 
 @router.post("/api/assistant/companion/harness/poll")
@@ -14124,7 +14230,7 @@ async def assistant_harnesses_select(k: HarnessSelectIn, request: Request):
 async def companion_harness_ws(websocket: WebSocket):
     """Persistent harness channel: farm pushes jobs, companion replies fast."""
     tok = (access.request_token_from_scope(websocket.scope) or "").strip()
-    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = (owner_id(tok)
              if tok else "console")
     q = websocket.query_params
     hid = str(q.get("harness_id") or "default")[:120]
@@ -14241,7 +14347,7 @@ async def assistant_chat(c: ChatIn, request: Request):
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            yield "data: " + json.dumps({"error": str(e)}) + "\n\n"
+            yield "data: " + json.dumps({"error": public_error(e, "request failed")}) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
             if not task.done():
@@ -14545,7 +14651,7 @@ async def assistant_ingest(k: IngestIn, request: Request):
         try:
             text = extract_text(f.filename, data)
         except Exception as e:  # noqa: BLE001
-            errors.append(f"{f.filename}: {e}")
+            errors.append(f"{f.filename}: " + public_error(e, "could not read the file"))
             continue
         text = (text or "").strip()
         if not text:
@@ -14621,6 +14727,7 @@ def _clear_points(name: str) -> int:
 
 
 def _granted(request: Request, name: str) -> bool:
+    """Own collections; everyone's for the management view (memory_spaces)."""
     allow = access.request_qdrant_allow(request)
     return (allow is None or name in allow
             or name == _user_collection(request))
@@ -14682,13 +14789,15 @@ async def memory_qdrant_wipe(request: Request):
     available, reason = _memory_state()
     if not available:
         raise HTTPException(503, f"memory is disabled: {reason}")
-    allow = access.request_qdrant_allow(request)
+    # "Wipe my memory": only the caller's own collections, even for an admin
+    # who may browse everyone's.
+    import memory_spaces
+    owned = memory_spaces.owned_collections(request)
     try:
         names = qdrant.collections()
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"could not list collections: {e}")
-    if allow is not None:
-        names = [n for n in names if n in allow]
+    names = [n for n in names if n in owned]
     cleared = {}
     for name in names:
         try:
@@ -14700,16 +14809,14 @@ async def memory_qdrant_wipe(request: Request):
 
 @router.post("/api/assistant/memory/obsidian/wipe")
 async def memory_obsidian_wipe(request: Request):
-    try:
-        rec = access.current_key_record() or {}
-        admin = bool(rec.get("admin")) or bool(access.is_admin(None))
-    except Exception:  # noqa: BLE001
-        admin = False
-    if not admin:
-        raise HTTPException(403, "admin required to wipe the shared Obsidian vault")
+    # Each person wipes their own vault space only; there is no shared vault.
+    import memory_spaces
+    space = memory_spaces.vault_space(_owner(request), create=False)
+    if not space or not os.path.isdir(space):
+        return {"ok": True, "vault": "", "removed": 0}
     from farm_addons import obsidian
     try:
-        res = await run_in_threadpool(obsidian.wipe_notes)
+        res = await run_in_threadpool(obsidian.wipe_notes, space)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"obsidian wipe failed: {e}")
     if not res.get("ok"):
@@ -14773,7 +14880,7 @@ async def memory_ensure(request: Request):
         dim = len(vectors[0]) if vectors and vectors[0] else 0
     except Exception as e:  # noqa: BLE001
         return {"collection": name, "created": False, "available": True,
-                "reason": f"embedding failed: {e}"}
+                "reason": public_error(e, "embedding failed")}
     if not dim:
         return {"collection": name, "created": False, "available": True,
                 "reason": "embedding model returned no vector"}
@@ -15100,6 +15207,8 @@ async def repo_index(k: RepoIndexIn, request: Request):
         raise HTTPException(400, "set an embedding model first")
     from farm_addons import memory_code
     try:
+        if not _may_index_into(request, str(k.collection or "")):
+            raise HTTPException(403, "that collection is not yours")
         res = await memory_code.index_codebase(
             owner, ws, str(k.collection or ""), model,
             auto=_setting_bool(settings.get("auto_reindex")),
@@ -15253,9 +15362,10 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
             ws = "/"
     rel = _safe_repo_path(path)
     root = os.path.realpath(ws)
-    target = os.path.realpath(os.path.join(root, rel))
-    if not (target == root or target.startswith(root + os.sep)):
-        raise HTTPException(400, "path must stay inside the workspace")
+    try:
+        target = under(root, rel)
+    except ValueError:
+        raise HTTPException(400, "path must stay inside the workspace") from None
     if os.path.isdir(target):
         entries = []
         try:
@@ -15358,12 +15468,22 @@ async def brain_code_index(k: CodeIndexIn, request: Request):
     workspace = str(k.workspace or "").strip()
     if not workspace:
         raise HTTPException(400, "workspace is required")
+    # a farm-host folder: same rule as browsing one (farm-native admin), and
+    # it must sit in the home, data or model-store folders
+    if not _control_identity():
+        raise HTTPException(403, "indexing a farm-host folder requires farm-native admin")
+    try:
+        workspace = within(workspace, local_import_roots())
+    except ValueError:
+        raise HTTPException(400, "workspace must be inside your home, the farm data folder or a model store") from None
     settings = _load_settings(owner, _store_key(request))
     model = str(k.model or settings.get("embedding_model") or "").strip()
     if not model:
         raise HTTPException(400, "an embedding model is required")
     from farm_addons import memory_code
     try:
+        if not _may_index_into(request, str(k.collection or "")):
+            raise HTTPException(403, "that collection is not yours")
         return await memory_code.index_codebase(
             owner, workspace, str(k.collection or ""), model,
             api_key=_req_key(request))

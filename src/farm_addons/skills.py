@@ -9,7 +9,6 @@ client's skills directory.
 """
 import asyncio
 import gzip
-import hashlib
 import io
 import json
 import os
@@ -25,6 +24,9 @@ import httpx
 import yaml
 
 from . import builtin_skills
+from public_errors import public_error
+from safe_paths import local_import_roots, under, within
+from owner_ids import owner_id as _owner_id
 
 _NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -76,7 +78,7 @@ def _owners_save(data: dict):
 
 def owner_id(token: str) -> str:
     """Stable, non-reversible fingerprint for an access key."""
-    return hashlib.sha256(("skills:" + (token or "")).encode("utf-8")).hexdigest()[:16]
+    return _owner_id(token or "", "skills")
 
 
 def owner_of(slug: str):
@@ -180,7 +182,7 @@ def _simple_frontmatter(block: str) -> dict:
     """Best-effort YAML fallback for common hand-written SKILL.md files."""
     meta = {}
     for line in (block or "").splitlines():
-        m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        m = re.match(r"^([A-Za-z0-9_-]+):(.*)$", line)  # value is stripped below
         if not m:
             continue
         key, val = m.group(1), m.group(2).strip()
@@ -250,7 +252,7 @@ def list_skills() -> list:
 def get_skill(slug: str):
     if not _SLUG_RE.match(slug or ""):
         return None
-    base = os.path.join(_dir(), slug)
+    base = under(_dir(), slug)
     path = os.path.join(base, "SKILL.md")
     if not os.path.isfile(path):
         return None
@@ -268,7 +270,7 @@ def get_skill(slug: str):
 def delete_skill(slug: str) -> bool:
     if not _SLUG_RE.match(slug or ""):
         return False
-    base = os.path.join(_dir(), slug)
+    base = under(_dir(), slug)
     if not os.path.isdir(base):
         return False
     shutil.rmtree(base)
@@ -285,7 +287,7 @@ def save_skill(slug: str, content: str):
     meta, errors = validate(content)
     if errors:
         raise ValueError("; ".join(errors))
-    base = os.path.join(_dir(), slug)
+    base = under(_dir(), slug)
     os.makedirs(base, exist_ok=True)
     with open(os.path.join(base, "SKILL.md"), "w", encoding="utf-8") as f:
         f.write(content)
@@ -351,7 +353,7 @@ def touch_skill(slug: str):
     """Mark a skill reviewed without changing its content (updates mtime)."""
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("invalid slug")
-    path = os.path.join(_dir(), slug, "SKILL.md")
+    path = under(_dir(), slug, "SKILL.md")
     if not os.path.isfile(path):
         raise ValueError("skill not found")
     os.utime(path, None)
@@ -367,7 +369,7 @@ def install_single(text: str, fallback: str = "") -> str:
         raise ValueError("could not derive a valid skill name")
     if builtin_skills.is_builtin(slug):
         raise ValueError("built-in skill is read-only")
-    base = os.path.join(_dir(), slug)
+    base = under(_dir(), slug)
     os.makedirs(base, exist_ok=True)
     with open(os.path.join(base, "SKILL.md"), "w", encoding="utf-8") as f:
         f.write(text)
@@ -382,12 +384,12 @@ def _safe_extract(zf: zipfile.ZipFile, dest: str):
     ``skill\\SKILL.md``. On Linux that backslash is a filename character, so
     extractall() creates one flat file and the skill folder is never found.
     """
-    base = os.path.realpath(dest)
     for info in zf.infolist():
         name = info.filename.replace("\\", "/").lstrip("/")
-        target = os.path.realpath(os.path.join(dest, name))
-        if target != base and not target.startswith(base + os.sep):
-            raise ValueError("unsafe zip path: " + info.filename)
+        try:
+            target = under(dest, name)
+        except ValueError:
+            raise ValueError("unsafe zip path: " + info.filename) from None
         if info.is_dir() or name.endswith("/"):
             os.makedirs(target, exist_ok=True)
             continue
@@ -403,7 +405,7 @@ def install_zip_bytes(data: bytes, subdir: str = "", guard=None):
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 _safe_extract(zf, tmp)
         except Exception as e:
-            return [], [f"invalid zip: {e}"]
+            return [], [public_error(e, "invalid zip")]
         roots = []
         for root, _dirs, fs in os.walk(tmp):
             if "SKILL.md" in fs:
@@ -434,13 +436,13 @@ def install_zip_bytes(data: bytes, subdir: str = "", guard=None):
                     if err:
                         errors.append(f"{slug}: {err}")
                         continue
-                dest = os.path.join(_dir(), slug)
+                dest = under(_dir(), slug)
                 if os.path.exists(dest):
                     shutil.rmtree(dest)
                 shutil.copytree(src, dest)
                 installed.append(slug)
             except Exception as e:
-                errors.append(f"{os.path.basename(src)}: {e}")
+                errors.append(f"{os.path.basename(src)}: " + public_error(e, "install failed"))
     if installed:
         git_snapshot("chore: install skills " + ", ".join(installed))
     return installed, errors
@@ -544,7 +546,7 @@ async def install_url(url: str):
 
 
 def install_path(path: str):
-    path = os.path.expanduser((path or "").strip())
+    path = within((path or "").strip(), local_import_roots())
     if not os.path.isdir(path):
         raise ValueError("not a directory")
     roots = []
@@ -566,13 +568,13 @@ def install_path(path: str):
             if not _NAME_RE.match(slug):
                 errors.append(f"{os.path.basename(src)}: invalid name")
                 continue
-            dest = os.path.join(_dir(), slug)
+            dest = under(_dir(), slug)
             if os.path.exists(dest):
                 shutil.rmtree(dest)
             shutil.copytree(src, dest)
             installed.append(slug)
         except Exception as e:
-            errors.append(f"{os.path.basename(src)}: {e}")
+            errors.append(f"{os.path.basename(src)}: " + public_error(e, "install failed"))
     if installed:
         git_snapshot("chore: install skills " + ", ".join(installed))
     return installed, errors

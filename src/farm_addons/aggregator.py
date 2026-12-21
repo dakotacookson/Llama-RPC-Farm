@@ -8,7 +8,8 @@ from mcp.server.lowlevel import Server
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from pydantic import AnyUrl
 
-from . import config, item_groups, scoping
+from . import config, item_groups, mcp_compat, scoping
+from owner_ids import owner_id
 
 _RES_SCHEME = "farm-resource"
 
@@ -34,7 +35,7 @@ def _server_allowed(conn, allowed) -> bool:
 
 
 def _schema(tool):
-    s = getattr(tool, "inputSchema", None)
+    s = mcp_compat.field(tool, "inputSchema")
     if not isinstance(s, dict) or not s:
         return {"type": "object", "properties": {}}
     return s
@@ -69,7 +70,7 @@ def tool_is_destructive(namespace: str, tool) -> bool:
     """Destructive if the upstream marks destructiveHint, or an admin policy
     pattern matches ``<namespace>__<name>`` / ``<namespace>::<name>``."""
     ann = getattr(tool, "annotations", None)
-    if ann is not None and getattr(ann, "destructiveHint", None) is True:
+    if ann is not None and mcp_compat.field(ann, "destructiveHint") is True:
         return True
     name = getattr(tool, "name", str(tool))
     full = f"{namespace}__{name}"
@@ -118,8 +119,7 @@ def _is_harness_caller() -> bool:
         rec = access.current_key_record() or {}
     except Exception:
         rec = {}
-    return bool(rec.get("admin") or rec.get("native_tools")
-                or rec.get("memory_all"))
+    return bool(rec.get("admin") or rec.get("native_tools"))
 
 
 _NATIVE_TOOLS = [
@@ -535,10 +535,9 @@ def _mcp_chat() -> str:
     except Exception:
         pass
     try:
-        import hashlib
         who = _mcp_identity()
         if who:
-            owner = hashlib.sha256(("assistant:" + who).encode()).hexdigest()[:16]
+            owner = owner_id(who)
             v = _ACTIVE_CHAT.get(owner)
             if v:
                 return str(v)[:120]
@@ -575,7 +574,6 @@ def _native_covered() -> set:
 
 async def _native_catalog() -> dict:
     import time
-    import hashlib
     import types as pytypes
     import routes.assistant as A
     tok = _mcp_identity()
@@ -583,7 +581,7 @@ async def _native_catalog() -> dict:
     cached = _NATIVE_CATALOG.get(tok)
     if cached and now - float(cached.get("ts") or 0) < 30:
         return cached
-    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = (owner_id(tok)
              if tok else "console")
     req = _mcp_request(tok)
     try:
@@ -694,11 +692,10 @@ async def _execute_native_mcp(cat: dict, native: str, arguments: dict):
 
 
 async def _farm_board_verdict(arguments: dict):
-    import hashlib
     import assistant_board
     import assistant_events
     tok = _mcp_identity()
-    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = (owner_id(tok)
              if tok else "console")
     cid = str(arguments.get("card_id") or "").strip()
     verdict = str(arguments.get("verdict") or "").strip().lower()
@@ -723,11 +720,11 @@ async def _farm_board_verdict(arguments: dict):
 
 
 async def _farm_ask_tool(arguments: dict):
-    import asyncio, hashlib
+    import asyncio
     import assistant_events
     import routes.assistant as A
     tok = _mcp_identity()
-    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = (owner_id(tok)
              if tok else "console")
     q: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(A._ask_user(arguments or {}, "", q))
@@ -746,7 +743,6 @@ async def _farm_ask_tool(arguments: dict):
 
 
 async def _farm_agent_tool(name: str, arguments: dict):
-    import hashlib
     import access
     import assistant_agents
     from starlette.requests import Request
@@ -768,8 +764,7 @@ async def _farm_agent_tool(name: str, arguments: dict):
     if name == "farm_wait_agent":
         ids = arguments.get("ids")
         owner_tok = _mcp_identity()
-        owner = (hashlib.sha256(("assistant:" + owner_tok).encode())
-                 .hexdigest()[:16] if owner_tok else "")
+        owner = (owner_id(owner_tok) if owner_tok else "")
         if not isinstance(ids, list) or not ids:
             ids = assistant_agents.active_ids(owner)
         ids = [str(x) for x in ids][:32]
@@ -787,7 +782,7 @@ async def _farm_agent_tool(name: str, arguments: dict):
     tok = _mcp_identity()
     if not tok:
         return _error("no farm identity available for spawning", "no_identity")
-    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = owner_id(tok)
     rec = access.key_record(tok) or {}
     user = str(rec.get("name") or "user")
     headers = {}
@@ -899,14 +894,12 @@ async def _farm_agent_tool(name: str, arguments: dict):
 
 
 async def _farm_automation_tool(name: str, arguments: dict):
-    import hashlib
-    import access
     from starlette.requests import Request
     import routes.assistant as A
     tok = _mcp_identity()
     if not tok:
         return _error("no farm identity available", "no_identity")
-    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = owner_id(tok)
     scope = {"type": "http", "headers": [
         (b"authorization", ("Bearer " + tok).encode())],
         "method": "POST", "path": "/mcp", "query_string": b"",
@@ -926,12 +919,11 @@ async def _farm_automation_tool(name: str, arguments: dict):
 
 
 async def _farm_board_tool(name: str, arguments: dict):
-    import hashlib
     import assistant_board
     tok = _mcp_identity()
     if not tok:
         return _error("no farm identity available", "no_identity")
-    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = owner_id(tok)
     if name == "farm_board_list":
         return _text({"current": assistant_board.current_board(owner),
                       "boards": assistant_board.list_boards(owner)})
@@ -986,12 +978,11 @@ async def _farm_board_tool(name: str, arguments: dict):
 
 
 async def _farm_companion_tool(name: str, arguments: dict):
-    import hashlib
     import companion_harness
     tok = _mcp_identity()
     if not tok:
         return _error("no farm identity available", "no_identity")
-    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = owner_id(tok)
     harnesses = companion_harness.harnesses(owner, include_offline=True)
     selected = companion_harness.selected(owner) or ""
     if name == "farm_machine_list":
@@ -1169,12 +1160,12 @@ async def _farm_companion_tool(name: str, arguments: dict):
 
 
 async def _farm_fs_tool(name: str, arguments: dict):
-    import access, hashlib
+    import access
     import companion_harness
     tok = _mcp_identity()
     if not tok:
         return _error("no farm identity available", "no_identity")
-    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = owner_id(tok)
     rec = access.key_record(tok) or {}
     want = str(arguments.get("machine") or "").strip()
     target, hid = "", ""
@@ -1342,8 +1333,7 @@ async def call_farm_tool(name: str, arguments: dict):
 
 
 def build_server(manager) -> Server:
-    server = Server("farm-addons", version="0.1.0",
-                    instructions=(
+    instructions = (
                         "Farm Addons aggregates MCP servers hosted by the "
                         "Llama-RPC-Farm box. Upstream tools are namespaced as "
                         "'<server>__<tool>'. Use addons_* meta-tools to discover "
@@ -1369,12 +1359,11 @@ def build_server(manager) -> Server:
                         "wait; never ask questions in prose. Native Harness "
                         "tools are mirrored as farm_<name> (memory, board, "
                         "chief, learning, brain, authoring, FS/LSP/git, "
-                        "terminal, plugins); call them directly."))
+                        "terminal, plugins); call them directly.")
 
     def _visible():
         return manager.connections_allowed()
 
-    @server.list_tools()
     async def list_tools() -> list:
         native_tools = [
             types.Tool(
@@ -1409,7 +1398,6 @@ def build_server(manager) -> Server:
                 ))
         return tools
 
-    @server.call_tool()
     async def call_tool(name: str, arguments: dict):
         arguments = arguments or {}
         if (name.startswith(("farm_", "addons_"))
@@ -1481,17 +1469,16 @@ def build_server(manager) -> Server:
             return _error(f"upstream call failed: {e}", "upstream_error",
                           server=namespace, tool=tool)
         content = list(getattr(result, "content", []) or [])
-        if getattr(result, "isError", False) and not content:
+        if mcp_compat.field(result, "isError", False) and not content:
             return _error("upstream returned an error", "upstream_error",
                           server=namespace, tool=tool)
-        if getattr(result, "isError", False):
+        if mcp_compat.field(result, "isError", False):
             return types.CallToolResult(
                 content=content,
-                structuredContent=getattr(result, "structuredContent", None),
+                structuredContent=mcp_compat.field(result, "structuredContent"),
                 isError=True)
         return content or _text("")
 
-    @server.list_resources()
     async def list_resources():
         out = []
         for conn in _visible():
@@ -1504,11 +1491,10 @@ def build_server(manager) -> Server:
                     uri=uri,
                     name=f"{conn.namespace}: {getattr(r, 'name', '') or r.uri}",
                     description=getattr(r, "description", None),
-                    mimeType=getattr(r, "mimeType", None),
+                    mimeType=mcp_compat.field(r, "mimeType"),
                 ))
         return out
 
-    @server.read_resource()
     async def read_resource(uri):
         try:
             namespace, original = _decode_resource_uri(uri)
@@ -1536,7 +1522,7 @@ def build_server(manager) -> Server:
             if isinstance(c, types.TextResourceContents):
                 out.append(ReadResourceContents(
                     content=c.text or "",
-                    mime_type=getattr(c, "mimeType", None)))
+                    mime_type=mcp_compat.field(c, "mimeType")))
             elif isinstance(c, types.BlobResourceContents):
                 try:
                     data = base64.b64decode(c.blob or "")
@@ -1544,10 +1530,9 @@ def build_server(manager) -> Server:
                     data = b""
                 out.append(ReadResourceContents(
                     content=data,
-                    mime_type=getattr(c, "mimeType", None)))
+                    mime_type=mcp_compat.field(c, "mimeType")))
         return out or [ReadResourceContents(content="", mime_type="text/plain")]
 
-    @server.list_prompts()
     async def list_prompts():
         out = []
         for conn in _visible():
@@ -1565,7 +1550,6 @@ def build_server(manager) -> Server:
                 ))
         return out
 
-    @server.get_prompt()
     async def get_prompt(name, arguments):
         namespace, sep, prompt = name.partition("__")
         if not sep:
@@ -1582,4 +1566,7 @@ def build_server(manager) -> Server:
             return types.GetPromptResult(
                 description=f"upstream get_prompt failed: {e}", messages=[])
 
-    return server
+    return mcp_compat.build(
+        Server, "farm-addons", "0.1.0", instructions,
+        list_tools=list_tools, call_tool=call_tool, list_resources=list_resources,
+        read_resource=read_resource, list_prompts=list_prompts, get_prompt=get_prompt)

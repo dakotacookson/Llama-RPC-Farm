@@ -98,8 +98,9 @@ def _model_rpc_port(model_id, peer_name, group="", base=RPC_PORT_BASE):
     per-peer backend groups ("gpu" / "cpu") so a peer running TWO
     servers (accelerators + RAM) gets two stable, distinct ports."""
     import hashlib
+    # a stable spread of ports, not security: the values must never change
     h = int(hashlib.md5(
-        f"{model_id}\0{peer_name}\0{group}".encode()).hexdigest(), 16)
+        f"{model_id}\0{peer_name}\0{group}".encode(), usedforsecurity=False).hexdigest(), 16)
     return base + (h % RPC_PORT_RANGE)
 
 
@@ -116,7 +117,7 @@ def local_port_for(model_id, peer_name):
     out the same port, and is bounded (never spins forever if the range
     is exhausted)."""
     base = LOCAL_PORT_BASE
-    h = int(hashlib.md5(f"{model_id}\0{peer_name}".encode()).hexdigest(), 16)
+    h = int(hashlib.md5(f"{model_id}\0{peer_name}".encode(), usedforsecurity=False).hexdigest(), 16)
     with _LOCAL_PORT_LOCK:
         reg = _local_port_registry()
         taken = {t.get("_local_port_of") for t in reg}
@@ -2496,6 +2497,11 @@ def remote_local_agent_payload(model_cfg, master, remote_port, state_key=None):
             i += 1
         args = out
         env.update({k: str(v) for k, v in (plan.get("main_env") or {}).items()})
+    # the server requires the farm's model-server key; the payload file holds only a placeholder,
+    # which the start script fills in from the 0600 secrets sidecar as it sends (see swap_manager)
+    if not any(a == "--api-key" or str(a).startswith(("--api-key=", "--api-key-file")) for a in args):
+        import swap_manager
+        env.setdefault("LLAMA_API_KEY", swap_manager.UPSTREAM_KEY_PLACEHOLDER)
     payload = {"port": int(remote_port), "args": args, "env": env,
                "state_key": state_key}
     # Send the exact binary the app probed. The agent otherwise re-runs

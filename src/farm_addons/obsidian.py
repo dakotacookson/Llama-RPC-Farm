@@ -307,9 +307,10 @@ def start() -> dict:
     return {"ok": False, "error": "REST API did not come up", "log": log}
 
 
-def wipe_notes() -> dict:
-    """Delete Markdown notes from the vault, leaving Obsidian's config."""
-    vault = os.path.realpath(settings().get("vault_dir") or "")
+def wipe_notes(root: str = "") -> dict:
+    """Delete Markdown notes from the vault (or one person's space in it),
+    leaving Obsidian's config."""
+    vault = os.path.realpath(root or settings().get("vault_dir") or "")
     if not vault or not os.path.isdir(vault):
         return {"ok": False, "error": "vault not found", "removed": 0}
     removed = 0

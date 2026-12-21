@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 import access
 from farm_addons import graph
+from safe_paths import under
 
 router = APIRouter()
 
@@ -38,10 +39,8 @@ def _memory_allow(request, provider):
 
 
 def _require_provider(request, provider):
+    # Obsidian: everyone reads their own space (memory_spaces.vault_view).
     if provider == "obsidian":
-        allow = _memory_allow(request, provider)
-        if allow is not None and not allow:
-            raise HTTPException(403, "no access to this provider")
         return
     _require_admin()
 
@@ -81,9 +80,8 @@ async def graph_set_config(provider: str, k: ConfigIn, request: Request):
 async def obsidian_notes3d(request: Request, limit: int = 1000):
     """Vault notes as 3D nodes (wikilink graph laid out in 3D)."""
     _require_provider(request, "obsidian")
-    e = _entry("obsidian")
-    m = _mod(e)
-    vault = str(m.settings().get("vault_dir") or "")
+    import memory_spaces
+    vault, prefix = memory_spaces.vault_view(request)
     if not vault or not os.path.isdir(vault):
         raise HTTPException(400, "Obsidian vault_dir is not configured")
     notes = []
@@ -148,7 +146,7 @@ async def obsidian_notes3d(request: Request, limit: int = 1000):
     m2 = max((abs(c) for p in pos for c in p), default=0.0) or 1.0
     pts = []
     for i, rel in enumerate(notes):
-        pts.append({"id": rel,
+        pts.append({"id": (prefix + "/" + rel) if prefix else rel,
                     "label": os.path.splitext(os.path.basename(rel))[0],
                     "x": pos[i][0] / m2, "y": pos[i][1] / m2, "z": pos[i][2] / m2})
     return {"points": pts, "count": n,
@@ -159,18 +157,17 @@ async def obsidian_notes3d(request: Request, limit: int = 1000):
 async def obsidian_note(request: Request, path: str):
     """Read one vault note by its vault-relative path (confined to the vault)."""
     _require_provider(request, "obsidian")
-    m = _mod(_entry("obsidian"))
-    vault = str(m.settings().get("vault_dir") or "")
-    if not vault or not os.path.isdir(vault):
+    import memory_spaces
+    vault = memory_spaces.vault_root()
+    if not vault:
         raise HTTPException(400, "Obsidian vault_dir is not configured")
+    if not memory_spaces.vault_path_visible(request, path):
+        raise HTTPException(404, "note not found")
     root = os.path.realpath(vault)
     try:
-        target = os.path.realpath(os.path.join(root, path))
-        inside = os.path.commonpath([root, target]) == root
+        target = under(root, path)
     except (ValueError, OSError):
-        inside = False
-    if not inside:
-        raise HTTPException(403, "path is outside the vault")
+        raise HTTPException(403, "path is outside the vault") from None
     if not os.path.isfile(target) or not target.lower().endswith(".md"):
         raise HTTPException(404, "note not found")
     with open(target, encoding="utf-8", errors="replace") as f:

@@ -442,3 +442,32 @@ def test_planner_budgets_the_draft_model_and_mmproj_it_can_read(tmp_path):
     args, _ = cascade_tune.planner_args("m", [({"name": "a1", "ip": "10.0.0.1"}, "/r/a1.json")], side=side)
     assert args[args.index("--draft-model") + 1] == str(md) and "--mmproj" not in args
     assert cascade_tune.side_files({"flags": {}}) == {}
+
+
+def test_planner_reads_a_store_path_mmproj(tmp_path, monkeypatch):
+    # an mmproj written as store://… must reach the planner, or the plan leaves no room for it
+    import path_resolver
+    mm = tmp_path / "vision" / "mmproj-F16.gguf"
+    mm.parent.mkdir()
+    mm.write_bytes(b"GGUF")
+    monkeypatch.setattr(path_resolver, "resolve_local",
+                        lambda p, *_a, **_k: str(tmp_path / p[len(path_resolver.PREFIX):]))
+    side = cascade_tune.side_files({"flags": {"mmproj": "store://vision/mmproj-F16.gguf"}})
+    assert side == {"mmproj": str(mm)}
+
+
+def test_plan_goes_stale_when_side_files_change():
+    m = {"flags": {"ctx-size": 4096}, "servers": ["a1"]}
+    plan = {"placement": cascade_tune.placement_of(m)}
+    assert cascade_tune.plan_stale(m, plan) == []
+    added = dict(m, flags={"ctx-size": 4096, "mmproj": "store://v/mmproj.gguf"})
+    assert "added after the tune" in cascade_tune.plan_stale(added, plan)[0]
+    tuned_with = {"placement": cascade_tune.placement_of(added)}
+    assert cascade_tune.plan_stale(added, tuned_with) == []
+    assert "removed" in cascade_tune.plan_stale(m, tuned_with)[0]
+    swapped = dict(m, flags={"ctx-size": 4096, "mmproj": "store://v/other.gguf"})
+    assert "changed" in cascade_tune.plan_stale(swapped, tuned_with)[0]
+    # plans from before side files were recorded count as planned without any
+    old = {"placement": {"servers": ["a1"]}}
+    assert cascade_tune.plan_stale(added, old) and cascade_tune.plan_stale(m, old) == []
+    assert cascade_tune.plan_stale(added, None) == []

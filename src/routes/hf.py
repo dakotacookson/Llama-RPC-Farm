@@ -9,6 +9,7 @@ def _hf():
 
 
 import pydantic
+from fastapi.concurrency import run_in_threadpool
 from fastapi import APIRouter, HTTPException
 
 import config_loader as cfg
@@ -83,6 +84,7 @@ async def retry_download(job_id: str):
 
 # ---------------- hf browse (GGUF search, proxy to Hugging Face) ----------------
 import hf_browse  # local helper
+from safe_paths import model_roots, within
 
 # Network-bound HF reads are cached briefly: tab switches and repeated
 # searches should not re-hit the HF API. Live access checks stay uncached.
@@ -140,6 +142,28 @@ async def hf_access(author: str, name: str, file: str = ""):
     except Exception as e:
         raise HTTPException(status_code=502, detail=str(e))
 
+def _public_url(url: str) -> bool:
+    """True when every address the URL's host resolves to is public internet."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(url).hostname or ""
+        infos = socket.getaddrinfo(host, None) if host else []
+    except (OSError, ValueError, UnicodeError):
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        except ValueError:
+            return False
+        if not ip.is_global or ip.is_multicast:
+            return False
+    return True
+
+
 @router.get("/img-proxy")
 async def img_proxy(url: str):
     """Same-origin image fetch. The browser blocks (OpaqueResponseBlocking)
@@ -152,10 +176,24 @@ async def img_proxy(url: str):
     if not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(status_code=400, detail="url must be http(s)")
     try:
-        async with _httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
-            resp = await client.get(url)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e)[:200])
+        async with _httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            for _hop in range(6):
+                if not await run_in_threadpool(_public_url, url):
+                    # model-card images are public: never let this fetch reach
+                    # this host, the LAN or a cloud metadata address
+                    raise HTTPException(status_code=400, detail="only public image URLs")
+                resp = await client.get(url)
+                if resp.status_code not in (301, 302, 303, 307, 308):
+                    break
+                url = str(resp.next_request.url) if resp.next_request else ""
+                if not url.startswith(("http://", "https://")):
+                    raise HTTPException(status_code=502, detail="bad redirect")
+            else:
+                raise HTTPException(status_code=502, detail="too many redirects")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=502, detail="image fetch failed")
     ctype = (resp.headers.get("content-type") or "").lower().split(";")[0].strip()
     body = resp.content
     if not ctype.startswith("image/"):
@@ -266,7 +304,7 @@ async def _resolve_icon_url(icons, cache_key, base_path="", persist=True):
     hint = None
     if base_path:
         try:
-            resolved = path_resolver.resolve_local(base_path)
+            resolved = within(path_resolver.resolve_local(base_path), model_roots())
             meta = gguf_inspect.metadata(resolved)
             hint = meta.get("general.basename") or meta.get("general.name")
         except Exception:

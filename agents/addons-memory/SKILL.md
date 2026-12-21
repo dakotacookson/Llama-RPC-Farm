@@ -1,6 +1,6 @@
 ---
 name: addons-memory
-description: Farm Addons Memory — Docker-managed Qdrant, the proxy-only REST path with activity tracking, RAG ingest/chunk/dim-guard, the Obsidian poll watcher, the 3D visualizer, and memory_pools access. Load when changing Qdrant proxy/collections, ingest/embeddings, Obsidian graph/activity, memory grants, or the visualizer.
+description: Farm Addons Memory — Docker-managed Qdrant, the proxy-only REST path with activity tracking, RAG ingest/chunk/dim-guard, the Obsidian poll watcher, the 3D visualizer, and per-person memory spaces. Load when changing Qdrant proxy/collections, ingest/embeddings, Obsidian graph/activity, memory grants, or the visualizer.
 area: farm-addons
 files:
   - src/farm_addons/qdrant.py
@@ -21,7 +21,7 @@ files:
   - tests/test_qdrant_addon.py
   - tests/test_qdrant_proxy.py
   - tests/test_qdrant_proxy_client.py
-  - tests/test_memory_pools.py
+  - tests/test_memory_spaces.py
 ---
 
 # Addons Memory — Qdrant RAG, Obsidian graph, visualizer
@@ -66,10 +66,15 @@ Single sources of truth: `qdrant.request()` for internal Qdrant calls;
 - **Writes bump `data_rev` and record touched ids.** `_do_proxy` records
   response ids, and on write ops bumps `data_rev` and records write-body ids
   (`addons_qdrant.py:584-598`). Visualizers auto-refresh on the change.
-- **Grants: `memory_pools` derive per-provider allows.** `_allow` adds the
-  caller's own `<login>-assistant-farm` collection implicitly
-  (`addons_qdrant.py:139-154`); `memory_access` reports qdrant/obsidian
-  visibility (`:92-104`). `None` = all; a set = exact collections.
+- **Memory is per person; there are no pools.** `src/memory_spaces.py` owns
+  the rules: each person has their own brain (owner id = hash of the key),
+  Qdrant collections (`<person>-assistant-farm`, `<person>-agent-<slug>`, the
+  code index they registered) and vault space `<vault>/People/<person>/`
+  (notes, diary, research, `Memory/` mirror, `Agents/<slug>/`). `_allow` /
+  `request_memory_allow` return the caller's own collections, or `None` only
+  for the management view (console or admin with the Unrestricted chip).
+  Chat lanes (`_qdrant_lane_ok`) and "wipe my memory" use own collections
+  even for admins. Old `memory_pools`/`memory`/`qdrant` grants are ignored.
 - **Collection-scoped proxies only for scoped keys.** A non-admin key may
   only call paths whose first two segments are `collections/<name>`
   (`addons_qdrant.py:569-581`); lifecycle/config/create/delete are admin.
@@ -134,7 +139,7 @@ Single sources of truth: `qdrant.request()` for internal Qdrant calls;
   src/routes/addons_qdrant.py src/routes/addons_graph.py
 .venv/bin/python -m pytest tests/test_qdrant_addon.py \
   tests/test_qdrant_proxy.py tests/test_qdrant_proxy_client.py \
-  tests/test_memory_pools.py
+  tests/test_memory_spaces.py
 ```
 
 ## Sync obligations

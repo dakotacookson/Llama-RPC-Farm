@@ -175,6 +175,21 @@ def _resolve_fault_model(raw, mmap):
     return mmap.get(os.path.basename(raw), raw)
 
 
+def _sees_all_traffic() -> bool:
+    """Only an identity that sees every model may watch the farm-wide request streams (who asked what,
+    from where, with which model): the same rule /api/swap/loaded applies. A key scoped to some models,
+    the dad/family case, is refused."""
+    return (access.gate_open() and access.view_allow() is None) or access.admin_sees_everything()
+
+
+async def _refuse_scoped(websocket) -> bool:
+    if _sees_all_traffic():
+        return False
+    await websocket.accept()
+    await websocket.close(code=1008)
+    return True
+
+
 @router.websocket("/ws/swap/faults")
 async def swap_faults_ws(websocket: WebSocket):
     """Persistent top-right load-failure notices.
@@ -369,6 +384,8 @@ async def flow_upstream_ws(websocket: WebSocket):
     """Tail llama-swap's upstream log stream and push real-time flow events
     to the browser: llama.cpp token-chunk events (model path)."""
     import httpx, asyncio
+    if await _refuse_scoped(websocket):
+        return
     await websocket.accept()
     st = swap_manager.status()
     host = st.get("host_ip") or "127.0.0.1"
@@ -438,6 +455,8 @@ async def flow_sched_ws(websocket: WebSocket):
     Also tails every RPC peer's rpc-server.log so single-RPC models (e.g.
     winbox-only) show their real per-GPU work, not just the host's proxy."""
     import httpx, asyncio
+    if await _refuse_scoped(websocket):
+        return
     await websocket.accept()
     st = swap_manager.status()
     host = st.get("host_ip") or "127.0.0.1"
@@ -529,9 +548,7 @@ async def flow_ws(websocket: WebSocket):
     client IPs, user agents, request shapes are household telemetry the
     same rule /api/swap/loaded applies to loaded lists."""
     import httpx
-    if not access.gate_open() and access.view_allow() is None:
-        await websocket.accept()
-        await websocket.close(code=1008)
+    if await _refuse_scoped(websocket):
         return
     await websocket.accept()
     st = swap_manager.status()
@@ -568,6 +585,9 @@ async def logs_stream_ws(websocket: WebSocket):
     # token-chunk regex keys on "model":"<id>"; sched events are
     # GGML_SCHED_DEBUG llama.cpp-only.)
     import httpx, asyncio
+    # same rule as the flow sockets: the raw llama-swap logs carry every identity's requests and model names
+    if await _refuse_scoped(websocket):
+        return
     await websocket.accept()
     st = swap_manager.status()
     host = st.get("host_ip") or "127.0.0.1"

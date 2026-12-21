@@ -22,6 +22,7 @@ import stats_collector
 import stats_history
 from runtime_paths import data_dir
 from machine_conn import _machine_connection_caps
+from safe_paths import model_roots, within
 
 BASE_DIR = data_dir()
 
@@ -525,7 +526,7 @@ async def safe_defaults(path: str = "", group: str = "", servers: str = ""):
             is_embed = True
         try:
             real = path_resolver.resolve_local(path)
-            real_exp = _os.path.expanduser(real)
+            real_exp = within(real, model_roots())
             # TypeSafe decision models (laya/clef/...): detected from the
             # GGUF's <arch>.decision.type — the same gate llama.cpp uses.
             # These serve /v1/systemone only (no generation), so chat-side
@@ -563,7 +564,7 @@ async def safe_defaults(path: str = "", group: str = "", servers: str = ""):
     if path and not is_embed and free_vram + free_ram > 0:
         try:
             real = path_resolver.resolve_local(path)
-            real_exp = _os.path.expanduser(real)
+            real_exp = within(real, model_roots())
             if _os.path.exists(real_exp):
                 meta = gguf_inspect.metadata(real_exp)
                 # estimate KV bytes per token: 2*layers*kv_heads*head_dim*bytes
