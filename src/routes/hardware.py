@@ -13,6 +13,7 @@ import gpu_vendor
 import rpc_manager
 import stats_collector
 import swap_manager
+from public_errors import public_error
 
 router = APIRouter()
 
@@ -161,7 +162,7 @@ async def start_rpc(name: str):
     try:
         return await run_in_threadpool(rpc_manager.start_rpc, name)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": public_error(e, "could not start RPC")}, status_code=500)
 
 
 @router.post("/api/machines/{name}/rpc/stop")

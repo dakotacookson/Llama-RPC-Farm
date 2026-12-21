@@ -213,7 +213,10 @@ def artifact(config: AgentConfig, urls, dest, archive="tar.gz",
                         _safe_extract_zip(zf, target, int(strip_components),
                                           member)
                 else:
-                    tgt = target / (member or os.path.basename(url))
+                    base = os.path.realpath(os.path.normcase(str(target)))
+                    tgt = os.path.realpath(os.path.normcase(os.path.join(base, member or os.path.basename(url))))
+                    if not tgt.startswith(base.rstrip(os.sep) + os.sep):
+                        raise AgentInstallError("install file name leaves the install folder")
                     shutil.copy2(tmp, tgt)
                     if mode is not None:
                         os.chmod(tgt, int(mode))

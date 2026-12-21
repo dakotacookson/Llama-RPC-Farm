@@ -19,6 +19,7 @@ import assistant_budget
 import assistant_decisions
 import assistant_notifications
 import owner_locks
+from owner_ids import owner_id
 
 TICK_SECONDS = float(os.environ.get("FARM_CHIEF_TICK_SECONDS", "60") or 60)
 STALE_SECONDS = float(os.environ.get("FARM_CHIEF_STALE_SECONDS", "900") or 900)
@@ -319,12 +320,10 @@ def _owner_token(owner):
     owner = str(owner or "")
     if owner == "console":
         return ""
-    import hashlib
     import access
     try:
         for tok in access.access_keys():
-            if (hashlib.sha256(("assistant:" + tok).encode())
-                    .hexdigest()[:16] == owner):
+            if owner_id(tok) == owner:
                 return tok
     except Exception:  # noqa: BLE001
         pass

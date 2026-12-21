@@ -1,7 +1,6 @@
 """Farm Addons: private custom agents (/api/addons/agents/*). No catalog."""
 import json
 import logging
-import os
 import re
 
 import pydantic
@@ -11,6 +10,7 @@ import access
 import assistant_team
 from farm_addons import agents, agent_groups, plain_http
 from routes import agents_host
+from safe_paths import under
 
 router = APIRouter()
 
@@ -291,7 +291,7 @@ async def get_agent(slug: str, r: Request):
         if not actor["admin"]:
             raise HTTPException(404, "not found")
         text = ""
-        path = os.path.join(str(agents._builtin_dir()), slug + ".md")
+        path = under(str(agents._builtin_dir()), slug + ".md")
         try:
             text = open(path, encoding="utf-8").read()
         except OSError:
@@ -323,7 +323,7 @@ async def get_agent(slug: str, r: Request):
     if not rec:
         raise HTTPException(404, "not found")
     try:
-        text = open(os.path.join(agents.store_dir(), slug + ".md"),
+        text = open(under(agents.store_dir(), slug + ".md"),
                     encoding="utf-8").read()
     except OSError:
         raise HTTPException(404, "not found")

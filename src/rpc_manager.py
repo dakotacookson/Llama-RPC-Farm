@@ -98,8 +98,9 @@ def _model_rpc_port(model_id, peer_name, group="", base=RPC_PORT_BASE):
     per-peer backend groups ("gpu" / "cpu") so a peer running TWO
     servers (accelerators + RAM) gets two stable, distinct ports."""
     import hashlib
+    # a stable spread of ports, not security: the values must never change
     h = int(hashlib.md5(
-        f"{model_id}\0{peer_name}\0{group}".encode()).hexdigest(), 16)
+        f"{model_id}\0{peer_name}\0{group}".encode(), usedforsecurity=False).hexdigest(), 16)
     return base + (h % RPC_PORT_RANGE)
 
 
@@ -116,7 +117,7 @@ def local_port_for(model_id, peer_name):
     out the same port, and is bounded (never spins forever if the range
     is exhausted)."""
     base = LOCAL_PORT_BASE
-    h = int(hashlib.md5(f"{model_id}\0{peer_name}".encode()).hexdigest(), 16)
+    h = int(hashlib.md5(f"{model_id}\0{peer_name}".encode(), usedforsecurity=False).hexdigest(), 16)
     with _LOCAL_PORT_LOCK:
         reg = _local_port_registry()
         taken = {t.get("_local_port_of") for t in reg}

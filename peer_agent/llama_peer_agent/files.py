@@ -100,9 +100,14 @@ def _path(config: AgentConfig, raw, write=False) -> Path:
         p = p.resolve(strict=False)
     except OSError as e:
         raise AgentFileError(f"cannot resolve path: {e}") from e
+    # normcase first: Windows paths compare case-insensitively, as Path did
+    real = os.path.realpath(os.path.normcase(str(p)))
     for root in _roots(config):
-        if p == root or root in p.parents:
-            return p
+        base = os.path.realpath(os.path.normcase(str(root)))
+        if real.startswith(base.rstrip(os.sep) + os.sep):
+            return Path(real)
+        if real == base:
+            return Path(base)
     raise AgentFileError("path outside allowed roots")
 
 

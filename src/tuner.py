@@ -27,6 +27,7 @@ import path_resolver
 import stats_collector
 import agent_client
 from runtime_paths import data_dir
+from safe_paths import under
 
 
 def _generated_dir():
@@ -959,7 +960,7 @@ def _fit_print(model_id, base_path, extra_args=None, target_os="linux"):
 def _seed_path(model_id):
     safe = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in model_id)
     os.makedirs(cfg.MODELS_DIR, exist_ok=True)
-    return os.path.join(cfg.MODELS_DIR, f"{safe}.seed")
+    return under(cfg.MODELS_DIR, f"{safe}.seed")
 
 
 def snapshot_seed(model_id):
@@ -1051,7 +1052,8 @@ def _hw_fingerprint(trial):
         trial.get("tensor_split_mode") or "",
         trial.get("tensor_split") or "",
     ]
-    return _hl.md5("|".join(parts).encode()).hexdigest()[:10]
+    # a lookup key for tune history, not security; changing it would orphan saved history
+    return _hl.md5("|".join(parts).encode(), usedforsecurity=False).hexdigest()[:10]
 
 
 # Dimensions that caused the 5→24 tok/s incident when they drifted.

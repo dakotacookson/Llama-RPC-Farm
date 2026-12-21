@@ -5,9 +5,9 @@ and theme changes. Multiple web tabs/companions for the same access key see
 updates immediately without polling.
 """
 import asyncio
-import hashlib
 
 import access
+from owner_ids import owner_id
 
 _SUBS: dict = {}
 
@@ -16,7 +16,7 @@ def owner_for_request(request) -> str:
     tok = (access.request_key(request)
            or access.request_token_from_scope(request.scope) or "").strip()
     if tok:
-        return hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+        return owner_id(tok)
     return "console"
 
 

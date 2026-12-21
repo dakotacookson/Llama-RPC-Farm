@@ -9,11 +9,11 @@ registered a dispatcher, ready cards simply wait.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 
 import access
 import assistant_board
+from owner_ids import owner_id
 
 _LOG = logging.getLogger("assistant.board.scheduler")
 _TASK = None
@@ -37,7 +37,7 @@ def _owner_token(owner: str):
         return ""
     try:
         for tok in access.access_keys():
-            h = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+            h = owner_id(tok)
             if h == owner:
                 return tok
     except Exception:

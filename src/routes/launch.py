@@ -13,6 +13,7 @@ import rpc_manager
 import swap_manager
 from swap_client import _proxy_swap_unload
 from web_shared import _raw_is_private
+from public_errors import public_error
 
 router = APIRouter()
 
@@ -131,7 +132,7 @@ async def launch_model(l: LaunchIn, request: Request):
             master_name, mode)
     except ValueError as e:
         return JSONResponse(
-            {"model_id": l.model_id, "failed": True, "error": str(e),
+            {"model_id": l.model_id, "failed": True, "error": public_error(e, "could not start model"),
              "steps": []}, status_code=500)
     status = 500 if report.get("failed") else 200
     return JSONResponse(report, status_code=status)

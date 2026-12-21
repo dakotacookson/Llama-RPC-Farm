@@ -65,6 +65,9 @@ from farm_addons.manager import manager as mcp_manager
 from farm_addons import item_groups
 from farm_addons.aggregator import tool_is_destructive
 from routes import skills_host
+from public_errors import public_error
+from safe_paths import local_import_roots, under, within
+from owner_ids import owner_id
 
 
 def _mcp_field(obj, name, default=None):
@@ -1436,7 +1439,7 @@ async def _continue_harness_run(c, request, settings, owner, key):
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:  # noqa: BLE001
-                    last = str(e)
+                    last = public_error(e, "model call failed")
                     _alog("continue_harness_failed model=%s error=%s",
                           tid, last[:300], level=logging.WARNING)
                     if committed:
@@ -1482,7 +1485,7 @@ async def _continue_harness_run(c, request, settings, owner, key):
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
-                err = str(e)
+                err = public_error(e, "model call failed")
             finally:
                 _CM_READ_TIMEOUT.reset(_rtok)
                 _CM_DISABLE.reset(tok)
@@ -3642,7 +3645,9 @@ async def discover_assistant_provider(k: ProviderDiscoverIn, request: Request):
     if key:
         headers["authorization"] = "Bearer " + key
         headers["x-api-key"] = key
-    if "anthropic.com" in base:
+    from urllib.parse import urlsplit as _urlsplit
+    _host = (_urlsplit(base).hostname or "").lower()
+    if _host == "anthropic.com" or _host.endswith(".anthropic.com"):
         headers["anthropic-version"] = "2023-06-01"
     errors = []
     # a non-admin's discovery runs from the farm: the transport error text
@@ -3935,7 +3940,7 @@ def _memory_state():
             return False, "Qdrant is stopped"
         return True, ""
     except Exception as e:  # noqa: BLE001
-        return False, str(e)[:200]
+        return False, public_error(e, "Qdrant check failed")
 
 
 def _prompts_context(request: Request) -> list:
@@ -9091,7 +9096,7 @@ async def _execute_tool_text(name, args, spec, user, session,
                 model_eval=bool(args.get("model_eval", True))))
         return json.dumps({"error": "unknown learning tool"})
     if kind == "brain":
-        from farm_addons import memory_backends
+        from farm_addons import memory_backends  # noqa: F401
         tool = spec.get("tool")
         if tool == "brain_extract":
             from farm_addons import memory_extract
@@ -11727,10 +11732,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             try:
                 task.result()
             except Exception as e:  # noqa: BLE001
-                import traceback
-                detail = type(e).__name__ + ": " + (str(e) or "(no message)")
-                _alog("stream_task_failed error=%s trace=%s", detail,
-                      traceback.format_exc()[-4000:])
+                detail = public_error(e, "error", "stream_task_failed")
                 final = f"Tool loop failed: {detail}"
                 # A failed turn must not leave its workers running.
                 try:
@@ -12302,9 +12304,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                     owner, key, user, harness_model, _retry=False):
                 yield chunk
             return
-        _alog("backend_local_error backend=%s error=%s", backend_id,
-              str(e)[:400], level=logging.WARNING)
-        yield _sse({"error": type(e).__name__ + ": " + str(e)})
+        yield _sse({"error": public_error(e, "local backend failed", "backend_local_error " + str(backend_id))})
         completed = True
     finally:
         try:
@@ -12758,7 +12758,7 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            yield _sse({"error": type(e).__name__ + ": " + str(e)})
+            yield _sse({"error": public_error(e, "model call failed")})
             completed = True
         finally:
             if completed and not local_done:
@@ -13922,9 +13922,10 @@ def _native_artifact_path(rel: str) -> tuple[str, str]:
     clean = str(rel or "").replace("\\", "/").lstrip("/")
     if not clean or ".." in clean.split("/"):
         raise HTTPException(400, "invalid artifact path")
-    full = os.path.realpath(os.path.join(base, clean))
-    if full != base and not full.startswith(base + os.sep):
-        raise HTTPException(400, "invalid artifact path")
+    try:
+        full = under(base, clean)
+    except ValueError:
+        raise HTTPException(400, "invalid artifact path") from None
     return base, full
 
 
@@ -14130,9 +14131,15 @@ async def companion_pair_qr(code: str):
 
 @router.get("/companion/pair")
 async def companion_pair_page(code: str = ""):
-    import html
-    safe = html.escape(str(code or ""))
-    deep = "llamafarm-companion://connect?pair=" + safe
+    # Only a code this farm issued is echoed into the page (taken from the
+    # farm's own table, never the request string), and the JSON is made safe
+    # for a <script> block: json.dumps alone leaves "</script>" intact.
+    known = next((k for k in list(_PAIR_CODES) if k == str(code or "")), "")
+    pin = str(_PAIR_CODES.get(known, {}).get("pin") or "") if known else ""
+
+    def _js(v: str) -> str:
+        return (json.dumps(v).replace("<", "\\u003c").replace(">", "\\u003e")
+                .replace("&", "\\u0026"))
     # The deep link is completed with the farm base by JS after load.
     return HTMLResponse("""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -14155,8 +14162,7 @@ var link = "llamafarm-companion://connect?url=" + encodeURIComponent(base)
   + (pin ? "&pin=" + encodeURIComponent(pin) : "");
 document.getElementById("open").href = link;
 setTimeout(function(){ location.href = link; }, 250);
-</script></body></html>""" % (json.dumps(str(code or "")),
-          json.dumps(str(_PAIR_CODES.get(code, {}).get("pin") or ""))))
+</script></body></html>""" % (_js(known), _js(pin)))
 
 
 @router.post("/api/assistant/companion/harness/poll")
@@ -14224,7 +14230,7 @@ async def assistant_harnesses_select(k: HarnessSelectIn, request: Request):
 async def companion_harness_ws(websocket: WebSocket):
     """Persistent harness channel: farm pushes jobs, companion replies fast."""
     tok = (access.request_token_from_scope(websocket.scope) or "").strip()
-    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = (owner_id(tok)
              if tok else "console")
     q = websocket.query_params
     hid = str(q.get("harness_id") or "default")[:120]
@@ -14341,7 +14347,7 @@ async def assistant_chat(c: ChatIn, request: Request):
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            yield "data: " + json.dumps({"error": str(e)}) + "\n\n"
+            yield "data: " + json.dumps({"error": public_error(e, "request failed")}) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
             if not task.done():
@@ -14645,7 +14651,7 @@ async def assistant_ingest(k: IngestIn, request: Request):
         try:
             text = extract_text(f.filename, data)
         except Exception as e:  # noqa: BLE001
-            errors.append(f"{f.filename}: {e}")
+            errors.append(f"{f.filename}: " + public_error(e, "could not read the file"))
             continue
         text = (text or "").strip()
         if not text:
@@ -14874,7 +14880,7 @@ async def memory_ensure(request: Request):
         dim = len(vectors[0]) if vectors and vectors[0] else 0
     except Exception as e:  # noqa: BLE001
         return {"collection": name, "created": False, "available": True,
-                "reason": f"embedding failed: {e}"}
+                "reason": public_error(e, "embedding failed")}
     if not dim:
         return {"collection": name, "created": False, "available": True,
                 "reason": "embedding model returned no vector"}
@@ -15356,9 +15362,10 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
             ws = "/"
     rel = _safe_repo_path(path)
     root = os.path.realpath(ws)
-    target = os.path.realpath(os.path.join(root, rel))
-    if not (target == root or target.startswith(root + os.sep)):
-        raise HTTPException(400, "path must stay inside the workspace")
+    try:
+        target = under(root, rel)
+    except ValueError:
+        raise HTTPException(400, "path must stay inside the workspace") from None
     if os.path.isdir(target):
         entries = []
         try:
@@ -15461,6 +15468,14 @@ async def brain_code_index(k: CodeIndexIn, request: Request):
     workspace = str(k.workspace or "").strip()
     if not workspace:
         raise HTTPException(400, "workspace is required")
+    # a farm-host folder: same rule as browsing one (farm-native admin), and
+    # it must sit in the home, data or model-store folders
+    if not _control_identity():
+        raise HTTPException(403, "indexing a farm-host folder requires farm-native admin")
+    try:
+        workspace = within(workspace, local_import_roots())
+    except ValueError:
+        raise HTTPException(400, "workspace must be inside your home, the farm data folder or a model store") from None
     settings = _load_settings(owner, _store_key(request))
     model = str(k.model or settings.get("embedding_model") or "").strip()
     if not model:

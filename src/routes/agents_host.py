@@ -20,6 +20,7 @@ import access
 import assistant_team
 from farm_addons import agents
 from routes import skills_host
+from safe_paths import under
 
 router = APIRouter()
 
@@ -104,18 +105,18 @@ def _read_agent(agent_id: str, token: str) -> str:
     if row["builtin"]:
         if allowed is not None and agent_id not in allowed:
             raise HTTPException(404, "not found")
-        path = agents._builtin_dir() / (agent_id + ".md")
         try:
-            return path.read_text(encoding="utf-8")
-        except OSError:
+            path = under(str(agents._builtin_dir()), agent_id + ".md")
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+        except (OSError, ValueError):
             raise HTTPException(404, "not found")
     if allowed is not None and agent_id not in allowed:
         raise HTTPException(404, "not found")
-    import os
-    path = os.path.join(agents.store_dir(), agent_id + ".md")
     try:
+        path = under(agents.store_dir(), agent_id + ".md")
         return open(path, encoding="utf-8").read()
-    except OSError:
+    except (OSError, ValueError):
         raise HTTPException(404, "not found")
 
 

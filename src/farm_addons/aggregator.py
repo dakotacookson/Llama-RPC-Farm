@@ -9,6 +9,7 @@ from mcp.server.lowlevel.helper_types import ReadResourceContents
 from pydantic import AnyUrl
 
 from . import config, item_groups, mcp_compat, scoping
+from owner_ids import owner_id
 
 _RES_SCHEME = "farm-resource"
 
@@ -534,10 +535,9 @@ def _mcp_chat() -> str:
     except Exception:
         pass
     try:
-        import hashlib
         who = _mcp_identity()
         if who:
-            owner = hashlib.sha256(("assistant:" + who).encode()).hexdigest()[:16]
+            owner = owner_id(who)
             v = _ACTIVE_CHAT.get(owner)
             if v:
                 return str(v)[:120]
@@ -574,7 +574,6 @@ def _native_covered() -> set:
 
 async def _native_catalog() -> dict:
     import time
-    import hashlib
     import types as pytypes
     import routes.assistant as A
     tok = _mcp_identity()
@@ -582,7 +581,7 @@ async def _native_catalog() -> dict:
     cached = _NATIVE_CATALOG.get(tok)
     if cached and now - float(cached.get("ts") or 0) < 30:
         return cached
-    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = (owner_id(tok)
              if tok else "console")
     req = _mcp_request(tok)
     try:
@@ -693,11 +692,10 @@ async def _execute_native_mcp(cat: dict, native: str, arguments: dict):
 
 
 async def _farm_board_verdict(arguments: dict):
-    import hashlib
     import assistant_board
     import assistant_events
     tok = _mcp_identity()
-    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = (owner_id(tok)
              if tok else "console")
     cid = str(arguments.get("card_id") or "").strip()
     verdict = str(arguments.get("verdict") or "").strip().lower()
@@ -722,11 +720,11 @@ async def _farm_board_verdict(arguments: dict):
 
 
 async def _farm_ask_tool(arguments: dict):
-    import asyncio, hashlib
+    import asyncio
     import assistant_events
     import routes.assistant as A
     tok = _mcp_identity()
-    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = (owner_id(tok)
              if tok else "console")
     q: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(A._ask_user(arguments or {}, "", q))
@@ -745,7 +743,6 @@ async def _farm_ask_tool(arguments: dict):
 
 
 async def _farm_agent_tool(name: str, arguments: dict):
-    import hashlib
     import access
     import assistant_agents
     from starlette.requests import Request
@@ -767,8 +764,7 @@ async def _farm_agent_tool(name: str, arguments: dict):
     if name == "farm_wait_agent":
         ids = arguments.get("ids")
         owner_tok = _mcp_identity()
-        owner = (hashlib.sha256(("assistant:" + owner_tok).encode())
-                 .hexdigest()[:16] if owner_tok else "")
+        owner = (owner_id(owner_tok) if owner_tok else "")
         if not isinstance(ids, list) or not ids:
             ids = assistant_agents.active_ids(owner)
         ids = [str(x) for x in ids][:32]
@@ -786,7 +782,7 @@ async def _farm_agent_tool(name: str, arguments: dict):
     tok = _mcp_identity()
     if not tok:
         return _error("no farm identity available for spawning", "no_identity")
-    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = owner_id(tok)
     rec = access.key_record(tok) or {}
     user = str(rec.get("name") or "user")
     headers = {}
@@ -898,14 +894,12 @@ async def _farm_agent_tool(name: str, arguments: dict):
 
 
 async def _farm_automation_tool(name: str, arguments: dict):
-    import hashlib
-    import access
     from starlette.requests import Request
     import routes.assistant as A
     tok = _mcp_identity()
     if not tok:
         return _error("no farm identity available", "no_identity")
-    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = owner_id(tok)
     scope = {"type": "http", "headers": [
         (b"authorization", ("Bearer " + tok).encode())],
         "method": "POST", "path": "/mcp", "query_string": b"",
@@ -925,12 +919,11 @@ async def _farm_automation_tool(name: str, arguments: dict):
 
 
 async def _farm_board_tool(name: str, arguments: dict):
-    import hashlib
     import assistant_board
     tok = _mcp_identity()
     if not tok:
         return _error("no farm identity available", "no_identity")
-    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = owner_id(tok)
     if name == "farm_board_list":
         return _text({"current": assistant_board.current_board(owner),
                       "boards": assistant_board.list_boards(owner)})
@@ -985,12 +978,11 @@ async def _farm_board_tool(name: str, arguments: dict):
 
 
 async def _farm_companion_tool(name: str, arguments: dict):
-    import hashlib
     import companion_harness
     tok = _mcp_identity()
     if not tok:
         return _error("no farm identity available", "no_identity")
-    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = owner_id(tok)
     harnesses = companion_harness.harnesses(owner, include_offline=True)
     selected = companion_harness.selected(owner) or ""
     if name == "farm_machine_list":
@@ -1168,12 +1160,12 @@ async def _farm_companion_tool(name: str, arguments: dict):
 
 
 async def _farm_fs_tool(name: str, arguments: dict):
-    import access, hashlib
+    import access
     import companion_harness
     tok = _mcp_identity()
     if not tok:
         return _error("no farm identity available", "no_identity")
-    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    owner = owner_id(tok)
     rec = access.key_record(tok) or {}
     want = str(arguments.get("machine") or "").strip()
     target, hid = "", ""

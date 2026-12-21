@@ -23,6 +23,7 @@ from machine_tokens import (
 from secret_fields import strip_secret_keys
 from swap_apply import apply_swap_config
 from web_shared import _raw_is_private
+from public_errors import public_error
 
 router = APIRouter()
 
@@ -501,7 +502,7 @@ async def rotate_machine_agent_token(name: str):
     try:
         await run_in_threadpool(swap_manager.push_scripts)
     except Exception as e:
-        res["warning"] = f"scripts not refreshed: {e}"
+        res["warning"] = public_error(e, "scripts not refreshed")
     return res
 
 
@@ -513,7 +514,7 @@ async def rotate_shared_agent_tokens():
         try:
             await run_in_threadpool(swap_manager.push_scripts)
         except Exception as e:
-            res["warning"] = f"scripts not refreshed: {e}"
+            res["warning"] = public_error(e, "scripts not refreshed")
     return res
 
 
