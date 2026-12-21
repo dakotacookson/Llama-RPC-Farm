@@ -92,6 +92,9 @@ def test_app_route_serves_verified_download(tmp_path, monkeypatch, asset):
     import app as app_module
     monkeypatch.setattr(app_module, "data_dir", lambda: str(tmp_path / "data"))
     app_module._vendor_asset_route(rel)
+    # the app may already be imported (by an earlier test) with the /static
+    # mount registered; production registers these routes before the mount
+    app_module.app.router.routes.insert(0, app_module.app.router.routes.pop())
     _patch(monkeypatch, [good])
     r = TestClient(app_module.app).get("/static/" + rel)
     assert r.status_code == 200 and r.content == good
