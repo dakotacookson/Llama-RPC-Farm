@@ -23,6 +23,8 @@ openpyxl>=3.1.5
 
 # Rich document -> Markdown conversion (CSV/DOCX/XLSX/PDF/HTML)
 markitdown[all]>=0.1.7
+# markitdown[all] needs this pre-release; named here so lock tools accept it (pip already installs it)
+azure-ai-contentunderstanding>=1.2.0b1
 qrcode>=7.4
 
 # Assistant automations

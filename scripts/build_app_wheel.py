@@ -11,6 +11,8 @@ import argparse
 import hashlib
 import os
 import pathlib
+import subprocess
+import sys
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -35,6 +37,8 @@ def main():
     ap.add_argument("--version", default="")
     ap.add_argument("--out", default="dist")
     args = ap.parse_args()
+    # pinned UI binaries that are not kept in git go into the wheel too
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch_vendor_assets.py")], check=True)
     version = args.version.strip()
     if not version:
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()

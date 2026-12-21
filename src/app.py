@@ -91,8 +91,10 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
         loopback_base(os.environ.get("FARM_UI_PORT")
                       or os.environ.get("LLAMA_FARM_PORT") or "8199"))
 
+import asyncio
+
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -104,6 +106,7 @@ import reaper
 import stats_history
 import swap_captures
 import swap_manager
+import vendor_assets
 from machine_tokens import _ensure_farm_agent_token
 
 from runtime_paths import asset_dir, data_dir, ensure_runtime_layout
@@ -682,6 +685,25 @@ class NoCacheStaticFiles(StaticFiles):
         else:
             resp.headers["Cache-Control"] = "public, max-age=3600"
         return resp
+
+def _vendor_asset_route(rel: str):
+    """Serve a pinned third-party binary that is not kept in git (see
+    vendor_assets). Registered before the /static mount so it wins."""
+    async def _serve():
+        try:
+            path = await asyncio.to_thread(
+                vendor_assets.locate, rel, os.path.join(ASSET_DIR, "ui", "static"),
+                os.path.join(data_dir(), "cache"))
+        except vendor_assets.AssetError as e:
+            print(f"[vendor] {e}")
+            return JSONResponse({"error": "asset unavailable"}, status_code=503)
+        media = "application/wasm" if rel.endswith(".wasm") else None
+        return FileResponse(path, media_type=media, headers={"Cache-Control": "public, max-age=86400"})
+    app.add_api_route("/static/" + rel, _serve, methods=["GET"], include_in_schema=False)
+
+
+for _rel in vendor_assets.ASSETS:
+    _vendor_asset_route(_rel)
 
 app.mount("/static", NoCacheStaticFiles(directory=os.path.join(ASSET_DIR, "ui", "static")), name="static")
 
