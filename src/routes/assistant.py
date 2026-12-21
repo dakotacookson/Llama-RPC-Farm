@@ -67,6 +67,11 @@ from farm_addons.aggregator import tool_is_destructive
 from routes import skills_host
 
 
+def _mcp_field(obj, name, default=None):
+    from farm_addons.mcp_compat import field
+    return field(obj, name, default)
+
+
 def _require_enabled():
     if not features.assistant_enabled():
         raise HTTPException(status_code=404, detail="not found")
@@ -4031,7 +4036,7 @@ def _context(request: Request) -> dict:
                             for p in (getattr(c, "prompts", None) or [])][:50],
                 "tools": [{"name": getattr(t, "name", ""),
                            "description": (getattr(t, "description", "") or "")[:200],
-                           "inputSchema": (getattr(t, "inputSchema", None)
+                           "inputSchema": (_mcp_field(t, "inputSchema")
                                            or {"type": "object",
                                                "properties": {}})}
                           for t in (c.tools or [])],

@@ -8,7 +8,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from pydantic import AnyUrl
 
-from . import config, item_groups, scoping
+from . import config, item_groups, mcp_compat, scoping
 
 _RES_SCHEME = "farm-resource"
 
@@ -34,7 +34,7 @@ def _server_allowed(conn, allowed) -> bool:
 
 
 def _schema(tool):
-    s = getattr(tool, "inputSchema", None)
+    s = mcp_compat.field(tool, "inputSchema")
     if not isinstance(s, dict) or not s:
         return {"type": "object", "properties": {}}
     return s
@@ -69,7 +69,7 @@ def tool_is_destructive(namespace: str, tool) -> bool:
     """Destructive if the upstream marks destructiveHint, or an admin policy
     pattern matches ``<namespace>__<name>`` / ``<namespace>::<name>``."""
     ann = getattr(tool, "annotations", None)
-    if ann is not None and getattr(ann, "destructiveHint", None) is True:
+    if ann is not None and mcp_compat.field(ann, "destructiveHint") is True:
         return True
     name = getattr(tool, "name", str(tool))
     full = f"{namespace}__{name}"
@@ -1341,8 +1341,7 @@ async def call_farm_tool(name: str, arguments: dict):
 
 
 def build_server(manager) -> Server:
-    server = Server("farm-addons", version="0.1.0",
-                    instructions=(
+    instructions = (
                         "Farm Addons aggregates MCP servers hosted by the "
                         "Llama-RPC-Farm box. Upstream tools are namespaced as "
                         "'<server>__<tool>'. Use addons_* meta-tools to discover "
@@ -1368,12 +1367,11 @@ def build_server(manager) -> Server:
                         "wait; never ask questions in prose. Native Harness "
                         "tools are mirrored as farm_<name> (memory, board, "
                         "chief, learning, brain, authoring, FS/LSP/git, "
-                        "terminal, plugins); call them directly."))
+                        "terminal, plugins); call them directly.")
 
     def _visible():
         return manager.connections_allowed()
 
-    @server.list_tools()
     async def list_tools() -> list:
         native_tools = [
             types.Tool(
@@ -1408,7 +1406,6 @@ def build_server(manager) -> Server:
                 ))
         return tools
 
-    @server.call_tool()
     async def call_tool(name: str, arguments: dict):
         arguments = arguments or {}
         if (name.startswith(("farm_", "addons_"))
@@ -1480,17 +1477,16 @@ def build_server(manager) -> Server:
             return _error(f"upstream call failed: {e}", "upstream_error",
                           server=namespace, tool=tool)
         content = list(getattr(result, "content", []) or [])
-        if getattr(result, "isError", False) and not content:
+        if mcp_compat.field(result, "isError", False) and not content:
             return _error("upstream returned an error", "upstream_error",
                           server=namespace, tool=tool)
-        if getattr(result, "isError", False):
+        if mcp_compat.field(result, "isError", False):
             return types.CallToolResult(
                 content=content,
-                structuredContent=getattr(result, "structuredContent", None),
+                structuredContent=mcp_compat.field(result, "structuredContent"),
                 isError=True)
         return content or _text("")
 
-    @server.list_resources()
     async def list_resources():
         out = []
         for conn in _visible():
@@ -1503,11 +1499,10 @@ def build_server(manager) -> Server:
                     uri=uri,
                     name=f"{conn.namespace}: {getattr(r, 'name', '') or r.uri}",
                     description=getattr(r, "description", None),
-                    mimeType=getattr(r, "mimeType", None),
+                    mimeType=mcp_compat.field(r, "mimeType"),
                 ))
         return out
 
-    @server.read_resource()
     async def read_resource(uri):
         try:
             namespace, original = _decode_resource_uri(uri)
@@ -1535,7 +1530,7 @@ def build_server(manager) -> Server:
             if isinstance(c, types.TextResourceContents):
                 out.append(ReadResourceContents(
                     content=c.text or "",
-                    mime_type=getattr(c, "mimeType", None)))
+                    mime_type=mcp_compat.field(c, "mimeType")))
             elif isinstance(c, types.BlobResourceContents):
                 try:
                     data = base64.b64decode(c.blob or "")
@@ -1543,10 +1538,9 @@ def build_server(manager) -> Server:
                     data = b""
                 out.append(ReadResourceContents(
                     content=data,
-                    mime_type=getattr(c, "mimeType", None)))
+                    mime_type=mcp_compat.field(c, "mimeType")))
         return out or [ReadResourceContents(content="", mime_type="text/plain")]
 
-    @server.list_prompts()
     async def list_prompts():
         out = []
         for conn in _visible():
@@ -1564,7 +1558,6 @@ def build_server(manager) -> Server:
                 ))
         return out
 
-    @server.get_prompt()
     async def get_prompt(name, arguments):
         namespace, sep, prompt = name.partition("__")
         if not sep:
@@ -1581,4 +1574,7 @@ def build_server(manager) -> Server:
             return types.GetPromptResult(
                 description=f"upstream get_prompt failed: {e}", messages=[])
 
-    return server
+    return mcp_compat.build(
+        Server, "farm-addons", "0.1.0", instructions,
+        list_tools=list_tools, call_tool=call_tool, list_resources=list_resources,
+        read_resource=read_resource, list_prompts=list_prompts, get_prompt=get_prompt)

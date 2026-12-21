@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 import access
+from farm_addons.mcp_compat import field as mcp_field
 from farm_addons import config, deps, registry, runtimes, updates
 from farm_addons.aggregator import tool_is_destructive
 from farm_addons.manager import manager
@@ -296,7 +297,7 @@ async def server_tools(server_id: str):
     return {"tools": [{
         "name": t.name,
         "description": (t.description or "")[:500],
-        "inputSchema": getattr(t, "inputSchema", {}) or {},
+        "inputSchema": mcp_field(t, "inputSchema", {}) or {},
         "destructive": tool_is_destructive(conn.namespace, t),
     } for t in conn.tools]}
 
