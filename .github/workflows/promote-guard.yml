@@ -20,9 +20,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Only staging may target main
+        # values come in through env, never pasted into the script (a branch name is attacker-controlled)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.head_ref }}" != "staging" ]; then
-            echo "::error::Only the staging branch can be promoted to main (got '${{ github.head_ref }}')."
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$HEAD_REF" != "staging" ]; then
+            echo "::error::Only the staging branch can be promoted to main (got '$HEAD_REF')."
             exit 1
           fi
           echo "Promotion from staging - allowed."
