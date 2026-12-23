@@ -14080,8 +14080,8 @@ def _pair_cleanup():
             _PAIR_CODES.pop(code, None)
 
 
-@router.post("/api/companion/pair")
-async def companion_pair_create(request: Request):
+def _pair_issue(request: Request) -> dict:
+    """A one-time pairing code for the caller's own key (header or session)."""
     _pair_cleanup()
     key = (access.request_token_from_scope(request.scope)
            or access.request_key(request) or "").strip()
@@ -14096,6 +14096,29 @@ async def companion_pair_create(request: Request):
     return {"code": code, "expires_in": 300, "url": base,
             "tls_pin": pin, "tls_ca_url": ca_url,
             "pair_url": base + "/companion/pair?code=" + code}
+
+
+@router.post("/api/companion/pair")
+async def companion_pair_create(request: Request):
+    return _pair_issue(request)
+
+
+@router.get("/companion/sso-done")
+async def companion_sso_done(request: Request):
+    """Where a companion's single sign-on lands. The companion apps cannot
+    finish SSO inside their own window (providers refuse embedded views, and
+    the apps send other sites to the system browser), so they start SSO in
+    the browser with next=/companion/sso-done. After sign-in the browser
+    holds the session; this hands that person's own key to the app through
+    the usual one-time pairing link, which the app asks to confirm."""
+    from fastapi.responses import RedirectResponse
+    try:
+        r = _pair_issue(request)
+    except HTTPException:
+        return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/companion/pair?code=" + r["code"],
+                            status_code=303,
+                            headers={"Cache-Control": "no-store"})
 
 
 class PairExchangeIn(pydantic.BaseModel):

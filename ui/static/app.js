@@ -7839,6 +7839,15 @@ async function _loginRenderSso(setup) {
     : /microsoft|entra|azure/i.test(p.id + p.label) ? "fa-brands fa-microsoft"
     : "fa-solid fa-key";
   const companion = !!window.__FARM_COMPANION__ || document.body.classList.contains("companion");
+  if (companion && window.__FARM_COMPANION_SSO__) {
+    // Newer companions open this link in the web browser; after sign-in
+    // /companion/sso-done hands the key back through a pairing link.
+    box.innerHTML = `<div class="login-sso-sep"><span>or</span></div>` + provs.map(p =>
+      `<a class="button small login-sso-btn" href="/api/auth/sso/${encodeURIComponent(p.id)}/start?next=%2Fcompanion%2Fsso-done"><i class="${icon(p)}"></i> Sign in with ${escHtml(p.label)}</a>`
+    ).join("") + `<p class="hint" style="margin:6px 0 0">Opens your web browser. After you sign in, confirm the pairing prompt to connect this app.</p>`;
+    box.hidden = false;
+    return;
+  }
   if (companion) {
     // Identity providers refuse embedded web views; sign in with SSO in a
     // normal browser, then pair this app from User → Pair companion.
