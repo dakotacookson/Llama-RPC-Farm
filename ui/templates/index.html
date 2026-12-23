@@ -10,6 +10,8 @@
       var q = new URLSearchParams(location.search || "");
       if (q.get("companion") === "1" || q.get("companion") === "true") {
         window.__FARM_COMPANION__ = true;
+        // a companion that sends SSO to the browser and pairs back
+        if (q.get("sso") === "browser") window.__FARM_COMPANION_SSO__ = true;
         document.documentElement.classList.add("companion-boot");
       }
     } catch (e) {}
