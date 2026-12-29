@@ -147,6 +147,23 @@ def _reset_login_throttle():
 
 
 @pytest.fixture(autouse=True)
+def _isolated_home(request, tmp_path_factory, monkeypatch):
+    """Point HOME at a throwaway dir for every test. llama-swap's config and
+    scripts live under ~/.config/llama-swap; any route that ends in a swap
+    push (hardware detect, machine edits) would otherwise overwrite the
+    developer's LIVE farm config. On 2026-12-29 one did: an empty model list
+    went live and llama-swap unloaded every model.
+    tests/installer is exempt: it reads HOME once at import and runs on a
+    fake filesystem (pyfakefs stubs), so it never reaches a real swap push."""
+    if f"{os.sep}installer{os.sep}" in str(request.node.fspath):
+        return
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_live_swap_push_from_access_saves(monkeypatch):
     """Access saves rebuild llama-swap's config in a background thread (routes.views._access_save_autopush).
     In a test that rebuild would write the developer's LIVE llama-swap config, so it is a no-op here."""
