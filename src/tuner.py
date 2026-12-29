@@ -380,7 +380,11 @@ def estimate(base_path, servers, device_order="", target_os="linux",
 
 # ---------------- live verify (background job, few loads) ----------------
 _JOBS = {}
-_JOB_LOCK = threading.Lock()
+# Re-entrant: helpers that take it (job_status -> _job) are also called by
+# code that already holds it (start_tune returning the running job's
+# status). With a plain Lock that second acquire hung the thread forever
+# and, through the status route, the whole web app.
+_JOB_LOCK = threading.RLock()
 # One live Tune at a time per farm process: concurrent tunes contend for
 # the same GPUs and corrupt each other's measurements. Different models
 # can still be tuned sequentially.
@@ -413,14 +417,21 @@ def running_tunes():
                 for mid, j in _JOBS.items() if j.get("state") == "running"]
 
 
-def _wait_healthy(port, timeout_s=900, interval_s=3):
+def _wait_healthy(port, timeout_s=900, interval_s=3, proc=None, model_id=None):
     """Port-open is NOT enough: llama-server binds the port while still
     loading weights (health -> 503 'Loading model'). Poll /health until
-    status ok so the bench never runs against a loading server."""
+    status ok so the bench never runs against a loading server.
+    proc: the server process; when it exits (e.g. out of memory while
+    allocating the KV cache) stop at once instead of polling a dead port
+    until the timeout. model_id: stop too when that tune is cancelled."""
     import urllib.error
     t0 = time.time()
     last = "no response yet"
     while time.time() - t0 < timeout_s:
+        if proc is not None and proc.poll() is not None:
+            return False, f"server exited during load (code {proc.returncode}); last: {last}"
+        if model_id is not None and _cancelled(model_id):
+            return False, "tune cancelled during load"
         try:
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{port}/health", timeout=10) as r:
@@ -496,7 +507,13 @@ def _local_file_cache(model_id, *raw_paths, target_os="linux",
                 continue
             if os.path.exists(_o) and not _o.startswith(cache_dir):
                 try:
-                    _sizes[_o] = os.path.getsize(_o)
+                    _sz = os.path.getsize(_o)
+                    _d = os.path.join(cache_dir, os.path.basename(_o))
+                    # a copy already in the cache (an earlier or cancelled
+                    # tune) needs no new space: counting it again made a
+                    # re-tune of the same model load over the network
+                    if not (os.path.exists(_d) and os.path.getsize(_d) == _sz):
+                        _sizes[_o] = _sz
                 except OSError:
                     pass
         if _sizes:
@@ -1594,7 +1611,8 @@ def _run_trial(model_id, trial, port, label, path_map=None):
                     pass
                 _log(model_id, f"  load FAILED: {dead_tail[-300:]}")
                 return False, {"ok": False, "error": "load failed"}
-            healthy, hinfo = _wait_healthy(port, timeout_s=900)
+            healthy, hinfo = _wait_healthy(port, timeout_s=900, proc=proc,
+                                           model_id=model_id)
             if not healthy:
                 tail = ""
                 try:
