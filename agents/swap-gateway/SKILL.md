@@ -62,6 +62,16 @@ replicas, and records usage. It runs **embedded** inside the farm app.
 - **Cold starts serialize, warm runs don't.** `_cold_send` admits one cold model
   load at a time; a 5xx is not cached warm; a failed probe bypasses the lock
   (`:114-131`; `tests/test_gateway_cold_serialize.py`).
+- **Ready models go direct (2026-12-29).** `_direct_target` sends a model that
+  `/running` reports `ready` with `ttl` 0 straight to its `proxy`, bypassing
+  llama-swap's cross-group load lock; connect failure falls back once. A cold
+  load first marks its `_swap_victims` draining and `_drain`s their direct
+  `_inflight` (released on close or GC: Starlette on ASGI >= 2.4 skips the
+  background close on disconnect). No readable llama-swap config = direct off.
+  `FARM_GATEWAY_DIRECT=0` disables. Tests: `tests/test_gateway_direct_ready.py`.
+- **Stuck-stop watchdog.** `_check_stuck_stops` (gateway startup loop, every
+  5 s) ends a model's `start-/stop-<model>.sh` processes (exact basename match)
+  after `FARM_GATEWAY_STUCK_STOP_SECONDS` in "stopping" with no direct traffic.
 - **Transient replica 5xx is retried.** Only load-balanced cold starts retry
   (match on "starting"/"shutting down"/"exited prematurely"/etc.), max 3
   (`:631-655`).

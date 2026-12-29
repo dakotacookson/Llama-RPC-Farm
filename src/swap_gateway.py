@@ -125,7 +125,96 @@ async def _start_swap_watchdog():
             await asyncio.sleep(5)
             if not _upstream_port_open():
                 await _ensure_swap_up()
+                continue
+            try:
+                await _check_stuck_stops()
+            except Exception as e:
+                print(f"[gateway-watchdog] check failed: {e}", flush=True)
     asyncio.create_task(loop())
+
+
+# ---- Stuck-stop watchdog (2026-12-29) --------------------------------------
+# llama-swap v262 holds its swap lock while a model stops; a stop that never
+# finishes (hung stop script / process that ignores SIGTERM) froze every load
+# on 2026-12-28. When a model sits in "stopping" longer than
+# FARM_GATEWAY_STUCK_STOP_SECONDS (default 180) with no direct request in
+# flight, end that model's own start/stop script processes on this host so
+# llama-swap sees the exit and releases. Matching is an EXACT argv element
+# equal to the model's generated script path basename, so `X.sh` never
+# matches `X--DAD.sh`. Linux (/proc) only; 0 disables.
+_STUCK_STOP_S = float(os.environ.get("FARM_GATEWAY_STUCK_STOP_SECONDS", "180"))
+_stopping_since: dict[str, float] = {}
+stuck_stop_events: list[dict] = []
+
+
+def _model_script_pids(model: str) -> list[int]:
+    names = {f"start-{model}.sh", f"stop-{model}.sh"}
+    me = os.getpid()
+    pids = []
+    try:
+        entries = os.listdir("/proc")
+    except Exception:
+        return []
+    for d in entries:
+        if not d.isdigit() or int(d) == me:
+            continue
+        try:
+            with open(f"/proc/{d}/cmdline", "rb") as fh:
+                argv = fh.read().split(b"\0")
+        except Exception:
+            continue
+        for a in argv:
+            a = a.decode("utf-8", "replace")
+            if a.endswith(".sh") and os.path.basename(a) in names:
+                pids.append(int(d))
+                break
+    return pids
+
+
+def _end_pids(pids, grace_s=10.0) -> None:
+    import signal
+    for p in pids:
+        try:
+            os.kill(p, signal.SIGTERM)
+        except Exception:
+            pass
+    end = time.monotonic() + grace_s
+    while time.monotonic() < end and any(os.path.exists(f"/proc/{p}")
+                                         for p in pids):
+        time.sleep(0.25)
+    for p in pids:
+        if os.path.exists(f"/proc/{p}"):
+            try:
+                os.kill(p, signal.SIGKILL)
+            except Exception:
+                pass
+
+
+async def _check_stuck_stops() -> None:
+    if _STUCK_STOP_S <= 0 or not os.path.isdir("/proc"):
+        return
+    if await _running_models() is None:
+        return
+    now = time.monotonic()
+    stopping = {m for m, s in _states.items() if s == "stopping"}
+    for m in list(_stopping_since):
+        if m not in stopping:
+            _stopping_since.pop(m, None)
+    for m in stopping:
+        since = _stopping_since.setdefault(m, now)
+        if now - since < _STUCK_STOP_S or _inflight.get(m):
+            continue
+        pids = _model_script_pids(m)
+        ev = {"model": m, "stuck_s": round(now - since), "pids": pids,
+              "at": time.time()}
+        stuck_stop_events.append(ev)
+        del stuck_stop_events[:-50]
+        print(f"[gateway-watchdog] {m} stuck in 'stopping' for "
+              f"{ev['stuck_s']}s; ending its script processes {pids}",
+              flush=True)
+        if pids:
+            await asyncio.to_thread(_end_pids, pids)
+        _stopping_since[m] = now  # next try only after another full window
 
 
 
@@ -138,16 +227,203 @@ _WARM_TTL = 1.0
 
 
 async def _running_models() -> set[str] | None:
-    """Models llama-swap reports as ready, or None when the probe fails."""
+    """Models llama-swap reports as ready, or None when the probe fails.
+
+    Also refreshes `_ready_info` (model -> proxy/ttl) for the direct route
+    and `_states` (model -> llama-swap state) for the stuck-stop watchdog."""
+    global _ready_ts
     try:
         r = await client.get("/running", timeout=2)
         if r.status_code != 200:
             return None
         data = r.json()
-        return {str(m.get("model")) for m in (data.get("running") or [])
-                if m.get("model") and m.get("state") == "ready"}
+        rows = [m for m in (data.get("running") or []) if m.get("model")]
+        ready = {str(m.get("model")) for m in rows
+                 if m.get("state") == "ready"}
+        _states.clear()
+        _states.update({str(m.get("model")): str(m.get("state") or "")
+                        for m in rows})
+        _ready_info.clear()
+        _ready_info.update({str(m.get("model")): {
+            "proxy": str(m.get("proxy") or ""), "ttl": m.get("ttl")}
+            for m in rows if m.get("state") == "ready"})
+        _ready_ts = time.monotonic()
+        return ready
     except Exception:
         return None
+
+
+# ---- Direct route for READY models (2026-12-29) ----------------------------
+# llama-swap (v262) serializes loads and stops across ALL groups: while one
+# model loads, requests for an already-ready model in another group wait
+# behind the load (seen: dad's aibox3 model stalled while aibox1 loaded
+# Qwen4). For a model llama-swap reports `ready` with no TTL (so llama-swap's
+# idle timer can never unload it under us), the gateway sends straight to
+# the model's own upstream (`proxy` from /running) with the same headers
+# (incl. the model-server key). Cold/not-ready/TTL models keep going through
+# llama-swap. A direct connect failure falls back to llama-swap once.
+#
+# Safety: llama-swap no longer sees direct requests, so before a cold load
+# that would STOP other models (same swap:true group, or an exclusive group)
+# the gateway marks them draining (new requests for them go via llama-swap,
+# which then queues them itself) and waits until their direct in-flight
+# requests finish. Off switch: FARM_GATEWAY_DIRECT=0.
+_DIRECT_ON = str(os.environ.get("FARM_GATEWAY_DIRECT", "1")).strip().lower() \
+    not in ("0", "false", "off", "no")
+_SWAP_CONFIG = os.path.expanduser(os.environ.get(
+    "GATEWAY_SWAP_CONFIG", "~/.config/llama-swap/config.yaml"))
+_DRAIN_MAX_S = float(os.environ.get("FARM_GATEWAY_DRAIN_SECONDS", "1800"))
+_ready_info: dict[str, dict] = {}
+_ready_ts = 0.0
+_states: dict[str, str] = {}
+_inflight: dict[str, int] = {}
+_draining: set[str] = set()
+_swap_cfg_cache: dict = {"mtime": None, "cfg": None}
+direct_client = httpx.AsyncClient(timeout=httpx.Timeout(
+    None, connect=10.0, read=None, write=600.0))
+
+
+def _swap_config():
+    """llama-swap's pushed config ({models, groups}), cached by mtime.
+    None when it cannot be read: the direct route then stays off, because
+    the gateway could not tell which busy models a load would stop."""
+    try:
+        mt = os.path.getmtime(_SWAP_CONFIG)
+        if _swap_cfg_cache["mtime"] == mt:
+            return _swap_cfg_cache["cfg"]
+        import yaml
+        with open(_SWAP_CONFIG, encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh) or {}
+        cfg = {"models": set((raw.get("models") or {}).keys()),
+               "groups": dict(raw.get("groups") or {})}
+        _swap_cfg_cache.update(mtime=mt, cfg=cfg)
+        return cfg
+    except Exception:
+        _swap_cfg_cache.update(mtime=None, cfg=None)
+        return None
+
+
+def _swap_victims(key: str, cfg=None):
+    """Models llama-swap would stop to load `key` (its defaults: a group is
+    swap:true + exclusive:true unless set; ungrouped models share one
+    implicit swap+exclusive group; persistent groups are never stopped by
+    another group's exclusive load). None when the config is unreadable."""
+    cfg = cfg if cfg is not None else _swap_config()
+    if cfg is None:
+        return None
+    groups = cfg["groups"]
+    grouped = set()
+    for g in groups.values():
+        grouped |= set((g or {}).get("members") or [])
+    default = {"swap": True, "exclusive": True, "persistent": False,
+               "members": sorted(cfg["models"] - grouped)}
+    allg = dict(groups)
+    allg["(default)"] = default
+    mine = [n for n, g in allg.items()
+            if key in ((g or {}).get("members") or [])]
+    victims: set[str] = set()
+    for n in mine:
+        g = allg[n] or {}
+        if g.get("swap", True):
+            victims |= set(g.get("members") or [])
+        if g.get("exclusive", True):
+            for on, og in allg.items():
+                og = og or {}
+                if on != n and not og.get("persistent", False):
+                    victims |= set(og.get("members") or [])
+    victims.discard(key)
+    return victims
+
+
+async def _direct_target(key: str) -> str:
+    """The ready model's own base URL, or "" to go through llama-swap."""
+    if not (_DIRECT_ON and key) or key in _draining:
+        return ""
+    if _swap_config() is None:
+        return ""
+    if time.monotonic() - _ready_ts >= _WARM_TTL:
+        await _running_models()
+    info = _ready_info.get(key)
+    if not info or info.get("ttl") not in (0, None, "0"):
+        return ""
+    proxy = (info.get("proxy") or "").rstrip("/")
+    try:
+        u = httpx.URL(proxy)
+    except Exception:
+        return ""
+    if u.scheme not in ("http", "https") or not u.host \
+            or u.path not in ("", "/"):
+        return ""
+    return proxy
+
+
+def _track_inflight(resp, key: str):
+    """Count a direct request as in flight until its response closes
+    (httpx closes on full read, on aclose, and at stream end) OR is
+    garbage-collected. The GC path matters: on ASGI spec >= 2.4 Starlette
+    raises ClientDisconnect without running the response's background
+    close, so a caller hanging up mid-stream would otherwise leak a count
+    and make the next load's drain wait the full FARM_GATEWAY_DRAIN_SECONDS.
+    No strong self-reference is created, so CPython frees `resp` (and
+    fires the finalizer) as soon as the request handling drops it."""
+    import weakref
+    _inflight[key] = _inflight.get(key, 0) + 1
+    state = {"done": False}
+
+    def release():
+        if state["done"]:
+            return
+        state["done"] = True
+        n = _inflight.get(key, 1) - 1
+        if n <= 0:
+            _inflight.pop(key, None)
+        else:
+            _inflight[key] = n
+
+    cls_aclose = type(resp).aclose
+    ref = weakref.ref(resp)
+
+    async def aclose():
+        r = ref()
+        try:
+            if r is not None:
+                await cls_aclose(r)
+        finally:
+            release()
+    resp.aclose = aclose
+    weakref.finalize(resp, release)
+    return resp
+
+
+async def _direct_send(upstream_req, key: str, base: str):
+    """Send to the model's own server. None on a connect failure (caller
+    falls back to llama-swap)."""
+    try:
+        target = httpx.URL(base)
+        url = upstream_req.url.copy_with(scheme=target.scheme,
+                                         host=target.host, port=target.port)
+        hdrs = [(k, v) for k, v in upstream_req.headers.multi_items()
+                if k.lower() not in ("host", "content-length")]
+        req = direct_client.build_request(
+            upstream_req.method, url, headers=hdrs,
+            content=upstream_req.content or None)
+        resp = await direct_client.send(req, stream=True)
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        _ready_info.pop(key, None)
+        return None
+    return _track_inflight(resp, key)
+
+
+async def _drain(victims) -> None:
+    """Wait until no direct request to `victims` is in flight (bounded)."""
+    deadline = time.monotonic() + _DRAIN_MAX_S
+    while any(_inflight.get(v) for v in victims):
+        if time.monotonic() >= deadline:
+            busy = sorted(v for v in victims if _inflight.get(v))
+            print(f"[gateway-direct] drain timeout, loading anyway; "
+                  f"still busy: {busy}", flush=True)
+            return
+        await asyncio.sleep(0.25)
 
 
 async def _is_warm(key: str) -> bool:
@@ -179,12 +455,33 @@ async def _cold_send(upstream_req, key: str):
             if await _ensure_swap_up():
                 return await client.send(req, stream=True)
             raise
+    if key:
+        base = await _direct_target(key)
+        if base:
+            resp = await _direct_send(upstream_req, key, base)
+            if resp is not None:
+                return resp
     if not key or await _is_warm(key):
         return await _send(upstream_req)
     async with _cold_load_lock:
         if await _is_warm(key):
             return await _send(upstream_req)
-        resp = await _send(upstream_req)
+        # this load may stop other models: hold new direct traffic for them
+        # and let their in-flight direct requests finish first
+        victims = set()
+        if _DIRECT_ON:
+            v = _swap_victims(key)
+            victims = set(_inflight) if v is None else v
+        added = victims - _draining
+        _draining.update(added)
+        try:
+            await _drain(victims)
+            resp = await _send(upstream_req)
+        finally:
+            _draining.difference_update(added)
+        for v in victims:
+            _ready_info.pop(v, None)
+            _warm_cache.pop(v, None)
         if resp.status_code < 500:
             _warm_cache[key] = time.monotonic()
         return resp
