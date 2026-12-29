@@ -63,6 +63,9 @@ def test_non_admin_denied_control(method, path):
     ("POST", "/api/machines/probe"),
     ("POST", "/api/machines/aibox3/detect"),
     ("DELETE", "/api/terminal/sessions/s1"),
+    ("POST", "/mcp"),               # keyed MCP endpoint: every call is a POST
+    ("DELETE", "/mcp"),             # streamable-HTTP session close
+    ("POST", "/mcp/"),
 ])
 def test_non_admin_allowed_user_and_surface_ops(method, path):
     assert access.admin_denial_for_path(path, USER, method) == ""
@@ -165,3 +168,55 @@ def test_security_headers_on_responses(client):
     assert "frame-ancestors 'self'" in r.headers.get(
         "content-security-policy", "")
     assert r.headers.get("referrer-policy") == "same-origin"
+
+
+def test_mcp_lookalike_paths_stay_admin_only():
+    assert access.admin_denial_for_path("/mcpx", USER, "POST") == "admin"
+
+
+MCP_KEY = "sk-mcpuser-test-0000000000000000000000"
+NO_MCP_KEY = "sk-nomcp-test-00000000000000000000000"
+
+
+@pytest.fixture
+def mcp_client(tmp_path, monkeypatch):
+    """A key with the MCP addon on and a server picked, and one with a server
+    picked but the addon off (what the access editor used to allow)."""
+    s = tmp_path / "settings.yaml"
+    s.write_text(
+        "access_keys:\n"
+        f"  {MCP_KEY}:\n    name: mcpuser\n    admin: false\n"
+        "    addons: [mcp]\n    mcp_servers: [searx]\n"
+        f"  {NO_MCP_KEY}:\n    name: nomcp\n    admin: false\n"
+        "    addons: []\n    mcp_servers: [searx]\n")
+    monkeypatch.setenv("FARM_SETTINGS_FILE", str(s))
+    import app as app_module
+    from fastapi.testclient import TestClient
+    from farm_addons import asgi
+
+    async def reached(scope, receive, send):   # stands in for the MCP engine
+        from starlette.responses import JSONResponse
+        await JSONResponse({"reached": True})(scope, receive, send)
+    monkeypatch.setattr(asgi._session_manager, "handle_request", reached)
+    return TestClient(app_module.app)
+
+
+_INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "t", "version": "1"}}}
+_HDRS = {"Content-Type": "application/json",
+         "Accept": "application/json, text/event-stream"}
+
+
+def test_non_admin_key_with_mcp_reaches_the_endpoint(mcp_client):
+    r = mcp_client.post("/mcp", json=_INIT,
+                        headers={**_HDRS, "Authorization": f"Bearer {MCP_KEY}"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"reached": True}
+
+
+def test_key_without_the_mcp_addon_is_refused_by_name(mcp_client):
+    r = mcp_client.post("/mcp", json=_INIT,
+                        headers={**_HDRS, "Authorization": f"Bearer {NO_MCP_KEY}"})
+    assert r.status_code == 403
+    assert "'mcp' is not enabled" in r.json()["detail"]

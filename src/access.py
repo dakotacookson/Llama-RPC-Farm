@@ -811,8 +811,14 @@ _USER_WRITE_PREFIXES = (
     "/api/addons",          # Farm Addons (own per-addon/admin gates)
     "/api/auth/",           # login/logout/change-password/bootstrap
     "/api/companion/pair",  # pair a companion to the caller's own key
+    "/mcp/",                # MCP endpoint subpaths (see the exact entry)
 )
 _USER_WRITE_EXACT = {
+    # The keyed MCP endpoint: every JSON-RPC call is a POST. It has its own
+    # per-key gates (the "mcp" addon above, then mcp_servers / mcp_tools /
+    # mcp_destructive per call), so the default-deny write rule must not
+    # turn every non-admin key away from it.
+    "/mcp",
     "/api/views/whoami", "/api/accordion", "/api/flow/layout",
     "/api/onboarding/mark",
     "/api/models/icons/resolve",  # cached icon lookup used by every picker
