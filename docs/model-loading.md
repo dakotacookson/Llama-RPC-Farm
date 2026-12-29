@@ -169,6 +169,23 @@ GET  http://master:8090/v1/models/{id}
 The gateway handles auth, model grants, quotas, routing, and replica
 selection. llama-swap on `:8080` is internal.
 
+**Ready models skip the load queue.** llama-swap handles one load or stop
+at a time across all groups, so a request for a model that is already
+loaded used to wait while a different model loaded. The gateway now sends
+requests for a model llama-swap reports as `ready` with `ttl: 0` straight to
+that model's own server. Models that are not loaded, or have a TTL, still go
+through llama-swap. Before a load that would stop other models (same
+`swap: true` group, or an exclusive group), the gateway lets their running
+requests finish first. Settings (in `config/runtime.env`):
+
+- `FARM_GATEWAY_DIRECT=0` turns the direct route off.
+- `FARM_GATEWAY_DRAIN_SECONDS` (default 1800) caps the wait for running
+  requests before a load.
+- `FARM_GATEWAY_STUCK_STOP_SECONDS` (default 180, `0` = off): when a model
+  stays in "stopping" this long with no request running, the gateway ends
+  that model's own start/stop script processes on the swap host so
+  llama-swap can carry on. Each case is logged as `[gateway-watchdog]`.
+
 ## 10. Common questions
 
 **Can one model use several machines without sharding?**

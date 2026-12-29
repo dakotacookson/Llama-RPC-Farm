@@ -46,9 +46,12 @@ def _tls_ca_url(request: Request) -> str:
 async def status(request: Request):
     cfg = config.load()
     conns = manager.connections()
+    ch = await run_in_threadpool(endpoint_choices, request)
     return {
-        "endpoint": (_plain_endpoint_url(request) if plain_http.enabled()
-                     else _endpoint_url(request)),
+        "endpoint": ch["recommended"],
+        "endpoint_why": ch["recommended_why"],
+        "endpoint_trusted": ch["trusted"],
+        "endpoint_lan": ch["lan"],
         "endpoint_https": _https_endpoint_url(request),
         "plain_http": plain_http.enabled(),
         "plain_bind": plain_http.bind(),
@@ -71,15 +74,17 @@ async def compatibility():
 class EndpointIn(pydantic.BaseModel):
     allowed_hosts: list[str] | None = None
     allowed_origins: list[str] | None = None
+    public_url: str | None = None   # e.g. https://farm.example.com (reverse proxy)
 
 
 @router.get("/api/addons/endpoint")
 async def get_endpoint(request: Request):
     cfg = config.load()
-    return {"url": (_plain_endpoint_url(request) if plain_http.enabled()
-                    else _endpoint_url(request)),
-            "https_url": _https_endpoint_url(request),
-            **(cfg.get("endpoint") or {})}
+    ch = await run_in_threadpool(endpoint_choices, request)
+    return {**(cfg.get("endpoint") or {}),
+            "url": ch["recommended"], "url_why": ch["recommended_why"],
+            "trusted_urls": ch["trusted"], "lan_url": ch["lan"],
+            "https_url": _https_endpoint_url(request)}
 
 
 @router.patch("/api/addons/endpoint")
@@ -91,8 +96,18 @@ async def set_endpoint(k: EndpointIn):
         ep["allowed_hosts"] = [h.strip() for h in k.allowed_hosts if h.strip()]
     if k.allowed_origins is not None:
         ep["allowed_origins"] = [o.strip() for o in k.allowed_origins if o.strip()]
+    if k.public_url is not None:
+        pub = k.public_url.strip()
+        if pub and not pub.lower().startswith(("https://", "http://")):
+            pub = "https://" + pub
+        ep["public_url"] = pub.rstrip("/")
     cfg["endpoint"] = ep
     config.save(cfg)
+    try:
+        from farm_addons import asgi as _asgi
+        await run_in_threadpool(_asgi._refresh_security, True)
+    except Exception:
+        pass
     return ep
 
 
@@ -193,7 +208,7 @@ http_headers = { Authorization = "Bearer <KEY>" }""")
 
 def _build_skill_md(request: Request) -> str:
     conns = manager.connections_allowed()
-    url = _endpoint_url(request)
+    url = endpoint_choices(request)["recommended"]
     try:
         import access as _access
         scope = _access.mcp_allow()
@@ -314,20 +329,46 @@ def _build_skill_md(request: Request) -> str:
 
 @router.get("/api/addons/skill-md")
 async def skill_md(request: Request):
-    return PlainTextResponse(_build_skill_md(request), media_type="text/markdown")
+    md = await run_in_threadpool(_build_skill_md, request)
+    return PlainTextResponse(md, media_type="text/markdown")
+
+
+def endpoint_choices(request: Request) -> dict:
+    """Every URL that reaches /mcp, and the one to hand to clients.
+
+    A publicly trusted URL (configured public URL, tailscale serve) works on
+    and off the LAN with no private CA, so it is recommended when present.
+    Otherwise the plain-HTTP LAN listener (no CA, trusted network only),
+    else the farm's own HTTPS (needs the farm CA)."""
+    from farm_addons import endpoints
+    trusted = endpoints.trusted_urls()
+    lan = _plain_endpoint_url(request) if plain_http.enabled() else ""
+    https = _https_endpoint_url(request)
+    if trusted:
+        rec, why = trusted[0], "trusted certificate, works anywhere it is reachable, no CA to install"
+    elif lan:
+        rec, why = lan, "LAN only, plain HTTP, no CA to install"
+    else:
+        rec, why = https, "farm HTTPS: clients must trust the farm CA"
+    return {"recommended": rec, "recommended_why": why, "trusted": trusted,
+            "lan": lan, "https": https}
 
 
 @router.get("/api/addons/clients")
 async def clients(request: Request):
-    url = (_plain_endpoint_url(request) if plain_http.enabled()
-           else _endpoint_url(request))
+    ch = await run_in_threadpool(endpoint_choices, request)
+    url = ch["recommended"]
     return {"url": url,
-            "https_url": _https_endpoint_url(request),
+            "recommended_why": ch["recommended_why"],
+            "trusted_urls": ch["trusted"],
+            "lan_url": ch["lan"],
+            "https_url": ch["https"],
             "plain_http": plain_http.enabled(),
             "tls_ca_url": _tls_ca_url(request),
-            "note": ("Prefer the plain-HTTP LAN endpoint for local clients; it needs "
-                     "no CA. The HTTPS endpoint remains available for remote/proxied "
-                     "clients. Both enforce keys and addon grants."),
+            "note": ("Use the recommended URL. A trusted URL (public or Tailscale) needs "
+                     "no CA and works off the LAN; the plain-HTTP LAN endpoint needs no CA "
+                     "but is for a trusted network; the farm HTTPS endpoint needs the farm "
+                     "CA. All enforce keys and addon grants."),
             "clients": _client_snippets(url)}
 
 

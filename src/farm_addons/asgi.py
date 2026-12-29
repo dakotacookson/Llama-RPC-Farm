@@ -54,11 +54,50 @@ def _lan_hosts():
     return hosts
 
 
+def _cert_hosts():
+    """Names the farm's own TLS certificate is issued for (its DNS and IP
+    subject alternative names). A client that reaches the farm by one of
+    them (a VPN/MagicDNS name, a short hostname) passed TLS verification
+    for that very name, so the DNS-rebinding check must accept it too;
+    otherwise /mcp answers 421 on the only HTTPS name that verifies."""
+    import os
+    path = (os.environ.get("FARM_TLS_CERT") or "").strip()
+    if not path:
+        return set()
+    try:
+        from cryptography import x509
+        with open(path, "rb") as f:
+            cert = x509.load_pem_x509_certificate(f.read())
+        san = cert.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName).value
+    except Exception:
+        return set()
+    hosts = set()
+    # both forms: "name:*" matches an explicit port (":8199"), the bare
+    # name a request on the scheme's default port (a reverse proxy or
+    # tailscale serve on 443 sends Host without a port)
+    for name in san.get_values_for_type(x509.DNSName):
+        if name and "*" not in name:
+            hosts.update((name, f"{name}:*"))
+    for ip in san.get_values_for_type(x509.IPAddress):
+        h = f"[{ip}]" if ip.version == 6 else str(ip)
+        hosts.update((h, f"{h}:*"))
+    return hosts
+
+
 def _security_settings():
     cfg = config.load()
     ep = cfg.get("endpoint") or {}
     hosts = {"localhost:*", "127.0.0.1:*", "0.0.0.0:*", "[::1]:*"}
     hosts |= _lan_hosts()
+    hosts |= _cert_hosts()
+    try:
+        # names clients reach the farm by through a public URL or
+        # tailscale serve (publicly trusted certificates, no private CA)
+        from . import endpoints
+        hosts |= endpoints.host_patterns(endpoints.trusted_urls())
+    except Exception:
+        pass
     for h in (ep.get("allowed_hosts") or []):
         if h:
             hosts.add(str(h))
@@ -70,13 +109,45 @@ def _security_settings():
         if h in ("0.0.0.0:*",):
             continue
         base = h[:-2] if h.endswith(":*") else h
-        origins.add(f"http://{base}:*")
-        origins.add(f"https://{base}:*")
+        origins.update((f"http://{base}:*", f"https://{base}:*",
+                        f"http://{base}", f"https://{base}"))
     return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=sorted(hosts),
         allowed_origins=sorted(origins),
     )
+
+
+_SECURITY_TTL = 60.0
+_security_at = 0.0
+
+
+def _refresh_security(force: bool = False):
+    """Recompute the Host/Origin allowlist at most once a minute. Streamable
+    HTTP builds a transport per request from the manager's settings, so a new
+    allowed host (endpoint settings, a tailscale serve route, a renewed
+    certificate) applies without restarting the farm."""
+    global _security_at
+    import time
+    if _session_manager is None:
+        return
+    now = time.time()
+    if not (force or now - _security_at > _SECURITY_TTL):
+        return
+    _security_at = now
+
+    def _work():
+        try:
+            _session_manager.security_settings = _security_settings()
+        except Exception:
+            pass
+
+    if force:
+        _work()
+    else:
+        # off the event loop: it may run `tailscale serve status`
+        import threading
+        threading.Thread(target=_work, name="mcp-host-refresh", daemon=True).start()
 
 
 def _build():
@@ -87,11 +158,15 @@ def _build():
         stateless=True,
         security_settings=_security_settings(),
     )
+    global _security_at
+    import time as _time
+    _security_at = _time.time()
 
     class _App:
         async def __call__(self, scope, receive, send):
             if scope.get("type") != "http":
                 return
+            _refresh_security()
             await _session_manager.handle_request(scope, receive, send)
 
     mcp_asgi = _App()

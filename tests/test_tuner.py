@@ -194,3 +194,86 @@ def test_ssd_copy_stops_on_cancel_and_leaves_nothing(tmp_path, monkeypatch):
     assert not tuner._copy_cancellable("m", str(src), dest2, chunk=100)
     assert not (tmp_path / "cache-m2.gguf").exists()
     assert not (tmp_path / "cache-m2.gguf.part").exists()
+
+
+def test_start_tune_while_running_returns_status_instead_of_hanging(monkeypatch):
+    """Starting a tune for a model whose tune is still running (e.g. right
+    after Cancel, before the worker has stopped) returns that job's status.
+    It used to re-acquire the non-reentrant job lock and hang forever."""
+    import threading
+    monkeypatch.setattr(tuner.cfg, "get_model",
+                        lambda mid: {"model_id": mid, "servers": ["box-a"],
+                                     "llama_bin": "llama-server", "flags": {}})
+    tuner._JOBS.clear()
+    tuner._JOBS["m"] = {"model_id": "m", "state": "running", "port": 18399,
+                        "log": [], "cancel": True}
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=tuner.start_tune("m", target_tps=25)),
+                         daemon=True)
+    t.start()
+    t.join(5)
+    try:
+        assert not t.is_alive(), "start_tune hung on the job lock"
+        assert out["r"]["state"] == "running"
+    finally:
+        tuner._JOBS.clear()
+
+
+class _DeadProc:
+    returncode = 1
+
+    def poll(self):
+        return 1
+
+
+def test_wait_healthy_stops_when_the_server_exits():
+    """A server that dies while loading (out of memory on the KV cache)
+    must end the wait at once, not after the 900 s timeout."""
+    import time
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    t0 = time.time()
+    ok, info = tuner._wait_healthy(port, timeout_s=60, interval_s=1, proc=_DeadProc())
+    assert not ok and "exited" in info
+    assert time.time() - t0 < 5
+
+
+def test_wait_healthy_stops_when_the_tune_is_cancelled():
+    import time
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    tuner._JOBS.clear()
+    tuner._JOBS["m"] = {"model_id": "m", "state": "running", "cancel": True}
+    try:
+        t0 = time.time()
+        ok, info = tuner._wait_healthy(port, timeout_s=60, interval_s=1, model_id="m")
+        assert not ok and "cancelled" in info
+        assert time.time() - t0 < 5
+    finally:
+        tuner._JOBS.clear()
+
+
+def test_local_cache_reuses_a_copy_without_needing_space_again(tmp_path, monkeypatch):
+    """A model already copied by an earlier tune is reused even when the
+    disk no longer has room for a second copy."""
+    import shutil
+    from collections import namedtuple
+    src = tmp_path / "store" / "m.gguf"
+    src.parent.mkdir()
+    src.write_bytes(b"x" * 1000)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "m.gguf").write_bytes(b"x" * 1000)
+    monkeypatch.setenv("LLAMA_TUNE_CACHE", str(cache))
+    monkeypatch.setattr(tuner.path_resolver, "resolve_local", lambda raw, os_: raw)
+    Usage = namedtuple("Usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: Usage(10**6, 10**6, 10))
+    tuner._JOBS.clear()
+    tuner._JOBS["m"] = {"model_id": "m", "state": "running", "log": []}
+    try:
+        got = tuner._local_file_cache("m", str(src), require_local_master=False)
+        assert got == {str(src): str(cache / "m.gguf")}
+    finally:
+        tuner._JOBS.clear()

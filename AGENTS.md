@@ -176,6 +176,14 @@ this Harness at `../llama-farm-chat-companion/local/` (`local/src`, `local/ui`,
 change — see `agents/ui-assistant`, `agents/ui-shell`, and `agents/tui-shell`.
 A change that only lands in the farm is a bug in local mode.
 
+**Companion SSO hand-off:** companions open the farm with
+`?companion=1&sso=browser`; the login page then points SSO buttons at
+`/api/auth/sso/<id>/start?next=/companion/sso-done`, which the apps open in the
+web browser. `/companion/sso-done` (`routes/assistant.py`) turns the browser
+session into a one-time pairing link. Older companions (no `sso=browser`) keep
+the "sign in in your browser, then pair" hint. Local mode has no sign-in: do
+not mirror this into the companion's `local/`.
+
 **Native terminal harness contract:** the desktop companion sets
 `farm_companion=1` for the farm origin and uses the persistent WebSocket
 `/api/assistant/companion/harness/ws` (HTTP `{poll,result}` remains fallback).

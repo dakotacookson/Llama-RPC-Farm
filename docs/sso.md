@@ -123,9 +123,13 @@ auth** to `basic`.
 ## Companion apps, TUI and farmctl
 
 Identity providers block sign-in inside embedded web views, so the desktop
-and Android companions show a hint instead of SSO buttons: sign in with SSO
-in a normal browser, then use **User → Pair companion** to connect the app to
-your (SSO) key. The Harness TUI and `farmctl` keep using access keys; an SSO
+and Android companions never sign in with SSO inside the app. Current
+companions (they open the farm with `?companion=1&sso=browser`) show the SSO
+buttons, open them in the web browser with `next=/companion/sso-done`, and
+after sign-in that page turns the browser session into a one-time pairing link
+(`/companion/pair?code=…`) the app asks you to confirm. Older companions show a
+hint instead: sign in with SSO in a normal browser, then use **User → Pair
+companion** to connect the app to your (SSO) key. The Harness TUI and `farmctl` keep using access keys; an SSO
 user can copy theirs from **User → My key**.
 
 `farmctl sso status|test --provider ID|enable|disable [--provider ID]`

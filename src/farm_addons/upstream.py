@@ -77,6 +77,18 @@ class UpstreamConnection:
         self._queue = asyncio.Queue()
         self._ready = asyncio.Event()
         self._task = None
+        self._inflight = 0   # requests queued or running on this connection
+
+    @property
+    def busy(self):
+        """True while a request is queued or running. Requests run one at a time, so a
+        health check sent now would wait behind a long tool call."""
+        return self._inflight > 0
+
+    @property
+    def alive(self):
+        """The connection task is still running (the server process did not exit)."""
+        return self._task is not None and not self._task.done()
 
     @property
     def id(self):
@@ -204,8 +216,12 @@ class UpstreamConnection:
         if self.status != "connected":
             raise RuntimeError(self.error or f"not connected ({self.status})")
         fut = asyncio.get_running_loop().create_future()
-        await self._queue.put((op, args, fut))
-        return await fut
+        self._inflight += 1
+        try:
+            await self._queue.put((op, args, fut))
+            return await fut
+        finally:
+            self._inflight -= 1
 
     async def refresh_tools(self):
         return await self._request("refresh")

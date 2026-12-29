@@ -167,6 +167,9 @@ def defaults() -> dict:
         "endpoint": {
             "allowed_hosts": [],
             "allowed_origins": [],
+            # optional public address of /mcp (reverse proxy with a public
+            # certificate); offered to clients first, its host is allowed
+            "public_url": "",
             "default_policy": "legacy_all",
         },
         "mcp": {

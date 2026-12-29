@@ -69,6 +69,314 @@ from public_errors import public_error
 from safe_paths import local_import_roots, under, within
 from owner_ids import owner_id
 
+# Helpers moved to their own modules; re-exported so routes.assistant.X keeps working.
+from assistant_history import (  # noqa: F401
+    AgentProfilesBulkIn,
+    ArchiveIn,
+    AutomationIn,
+    ChatCreateIn,
+    ChatModelIn,
+    ChatSaveIn,
+    ChatsDeleteIn,
+    CloudModelsIn,
+    CommandIn,
+    ForkIn,
+    HarnessBackendSelectIn,
+    HistoryIn,
+    ImportChatIn,
+    OLLAMA_CLOUD_BASE,
+    OLLAMA_CLOUD_CONTEXT,
+    PROVIDER_BRIDGE_BASE,
+    ProfileIn,
+    ProviderDiscoverIn,
+    ProvidersIn,
+    RevertIn,
+    SettingsIn,
+    TerminalTargetIn,
+    _ASSISTANT_CONFIG_CACHE,
+    _ASSISTANT_KDF_SALT,
+    _BOOL_SETTINGS,
+    _BUILTIN_AGENTS,
+    _BUILTIN_COMMANDS,
+    _CLOUD_STATUS,
+    _CLOUD_STATUS_TTL,
+    _CM_DISABLE,
+    _CM_READ_TIMEOUT,
+    _DEFAULT_PERMISSIONS,
+    _FARM_ADDR_CACHE,
+    _OLLAMA_VISION_HINTS,
+    _PLUGIN_TOOLS_CACHE,
+    _PROJECT_CTX_CACHE,
+    _PROVIDER_CATALOG,
+    _SESSION_EVENT_TASKS,
+    _SETTINGS_KEYS,
+    _STYLE_MAX_TOKENS,
+    _automation_public,
+    _chat_list_item,
+    _clean_harness_id,
+    _clean_workspace,
+    _clip_for_wire,
+    _cloud_balance_summary,
+    _cloud_model_allowed,
+    _cloud_model_caps,
+    _cloud_supports,
+    _commands,
+    _context_from_show,
+    _continue_on,
+    _convo_transcript,
+    _derive_title,
+    _desktop_project_context,
+    _desktop_session_event,
+    _ensure_latest_user,
+    _expand_command,
+    _expand_command_shells,
+    _farm_addresses,
+    _filter_plugin_catalog,
+    _find_chat,
+    _harness_backend_status,
+    _is_bridge,
+    _is_companion,
+    _is_quota_error,
+    _json_maybe_gzip,
+    _latest_user_text,
+    _mcp_prompt_commands,
+    _merge_provider_models,
+    _native_shell,
+    _ollama_vision_model,
+    _openai_chat_url,
+    _openai_models_urls,
+    _permission_action_resource,
+    _permission_effect,
+    _permission_saved_pattern,
+    _prompt_commands,
+    _provider_model_details,
+    _provider_target_refused,
+    _refresh_cloud_contexts,
+    _remember_deleted,
+    _render_mcp_prompt,
+    _req_key,
+    _resolve_machine_override,
+    _save_cloud_concurrency,
+    _save_cloud_contexts,
+    _save_cloud_models,
+    _setting_bool,
+    _skill_run_note,
+    _store_lock,
+    _store_locked,
+    _style_max_tokens,
+    _trim_transcript_for_wire,
+)
+from assistant_context import (  # noqa: F401
+    DOC_CONTEXT_MARKER,
+    DocContextIn,
+    _STATUS_CACHE,
+    _cached_status,
+    _context_prompt,
+    _doc_context_ids,
+    _format_memory_hits,
+    _has_doc_context,
+    _ids,
+    _ids_with_variants,
+    _may_index_into,
+    _memory_state,
+    _memory_ts,
+    _prompts_context,
+    _qdrant_lane_ok,
+    _rrf,
+    _save_memory,
+    _scope_allowed,
+)
+from assistant_ingest import (  # noqa: F401
+    AnswerIn,
+    AnswerItem,
+    CommandsBulkIn,
+    DesktopWorkspaceIn,
+    DocFile,
+    HarnessResultIn,
+    IngestIn,
+    WorkspaceIn,
+    _TEXT_EXT,
+    _csv_to_text,
+    _markitdown_text,
+    _strip_html,
+    extract_text,
+)
+from assistant_chat import (  # noqa: F401
+    ChatIn,
+    DEFAULT_CONTEXT_COMPACT_PERCENT,
+    Msg,
+    SUMMARIZE_MAX_INPUT_CHARS,
+    SUMMARIZE_MAX_MESSAGES,
+    SUMMARIZE_MAX_OUTPUT_TOKENS,
+    SUMMARIZE_MIN_TAIL_TOKENS,
+    SUMMARIZE_TIMEOUT_SECONDS,
+    SteerIn,
+    WarmIn,
+    _ACP_SESSIONS,
+    _ACTIVE_CHAT_TURNS,
+    _AGENT_WRITE_TOOLS,
+    _ASKED_BLOCKED,
+    _ASK_PENDING,
+    _ASK_USER_TOOL,
+    _AUTOMATION_TOOLS,
+    _BOARD_POST_TOOL,
+    _BOARD_READ_TOOL,
+    _BOARD_RUNS,
+    _BOARD_SCRIPT,
+    _BOARD_VERDICT_TOOL,
+    _BRAIN_TOOLS,
+    _CANCEL_AGENT_TOOL,
+    _CHIEF_TOOLS,
+    _CODE_INDEX_TOOL,
+    _COMPLETION_RE,
+    _CONTINUE_HISTORY,
+    _CONTINUE_MAX,
+    _CONTINUE_WINDOW,
+    _CONTRACT_TOOL,
+    _DECISION_TOOL,
+    _DOCS_LIST_TOOL,
+    _DOCS_READ_TOOL,
+    _DOCS_SEARCH_TOOL,
+    _FILE_WRITE_TOOL_NAMES,
+    _GERUND_STOP_RE,
+    _KANBAN_TOOLS,
+    _LEARNING_TOOLS,
+    _LOCAL_ACP,
+    _LOCAL_ACP_MAX,
+    _LOCAL_ACP_TTL,
+    _MACHINE_LIST_TOOL,
+    _MACHINE_SELECT_TOOL,
+    _MEMORY_SAVE_TOOL,
+    _MEMORY_TOOL,
+    _MESSAGE_AGENTS_TOOL,
+    _NOTE_SAVE_TOOL,
+    _PARALLEL_SAFE_TOOLS,
+    _PREMATURE_STOP_RE,
+    _READ_AGENT_MESSAGES_TOOL,
+    _ROUND_NUDGES,
+    _SKILL_WRITE_TOOLS,
+    _SOFTWARE_TEAM_TOOL,
+    _SPAWN_AGENTS_TOOL,
+    _SPILL_AT,
+    _SPILL_HEAD,
+    _SPILL_SLICE_MAX,
+    _SPILL_TAIL,
+    _STEER,
+    _STEER_LIVE,
+    _STEER_MAX,
+    _TERMINAL_TOOL,
+    _TODOS_TOOL,
+    _TODO_STATUSES,
+    _TOOL_RAW_CAP,
+    _WAIT_AGENTS_TOOL,
+    _acp_images,
+    _acp_mode_directive,
+    _agent_changed_files,
+    _agent_context_limit,
+    _agent_fallback_result,
+    _agent_report,
+    _agent_system_prompt,
+    _agent_turn_blocks,
+    _ask_answer_text,
+    _assemble_compacted,
+    _auto_continue_allowed,
+    _b64,
+    _backend_refusal_text,
+    _board_exec,
+    _board_key,
+    _board_nudge,
+    _cancel_card_agents,
+    _caps_disable_tools,
+    _check_model,
+    _compact_agent_messages,
+    _compact_messages,
+    _compaction_split,
+    _context_too_large_text,
+    _continue_prompt,
+    _convo_with_tools,
+    _default_contract,
+    _desktop_zip_tree,
+    _dynamic_round_budget,
+    _ensure_board_run,
+    _ensure_terminal_sync,
+    _estimate_tokens,
+    _farm_delegation_policy,
+    _farm_skills_context,
+    _flush_agent_context,
+    _handle_agent_bus_tool,
+    _handle_board_tool,
+    _invalid_tool_args_nudge,
+    _is_model_retryable,
+    _journal_turn,
+    _load_turn,
+    _local_acp_close,
+    _local_acp_evict,
+    _looks_like_premature_stop,
+    _mcp_result_text,
+    _model_context_tokens,
+    _model_failure_text,
+    _model_retry_nudge,
+    _msg_content,
+    _normalize_ask_options,
+    _normalize_ask_question,
+    _normalize_ask_questions,
+    _normalize_system_first,
+    _normalize_todos,
+    _openai_host,
+    _parallel_tools_ok,
+    _parse_agent_report,
+    _parse_harness_model,
+    _prompt_cache_mode,
+    _read_spill,
+    _recent_transcript,
+    _round_nudge,
+    _safe_part,
+    _short_unfinished,
+    _silent_wav_uri,
+    _spill_show,
+    _spill_tool_output,
+    _sse,
+    _steer_close,
+    _steer_drain,
+    _steer_open,
+    _strict_tools,
+    _strict_tools_enabled,
+    _summary_anchor,
+    _swap_running_models,
+    _terminal_harness,
+    _terminal_text,
+    _terminal_timeout,
+    _todo_summary,
+    _tool_args_retry_nudge,
+    _tool_args_retryable,
+    _tool_failed,
+    _tool_failure_nudge,
+    _turn_path,
+    close_local_acp,
+)
+from assistant_memory import (  # noqa: F401
+    BrainImportIn,
+    BrainSyncIn,
+    BudgetIn,
+    ChiefDirectiveIn,
+    CodeIndexIn,
+    DecisionAnswerIn,
+    DocumentIn,
+    MemoryCreateIn,
+    MemoryNameIn,
+    RepoAutoIn,
+    RepoIndexIn,
+    RerankDownloadIn,
+    _AUTO_INDEX_LAST,
+    _BROWSE_SKIP,
+    _SANDBOX_BROWSE,
+    _clear_points,
+    _git_run,
+    _safe_repo_path,
+    _sandbox_repo_files,
+    _scroll_point_ids,
+)
+
 
 def _mcp_field(obj, name, default=None):
     from farm_addons.mcp_compat import field
@@ -131,13 +439,6 @@ def _max_history() -> int:
 
 
 # ---------------- identity / history ----------------
-def _req_key(request) -> str:
-    """Resolve the caller's access key (Bearer/key or login cookie)."""
-    try:
-        return (access.request_token_from_scope(request.scope)
-                or access.request_key(request) or "")
-    except Exception:
-        return ""
 
 
 def _owner(request: Request) -> str:
@@ -162,22 +463,6 @@ def _user_collection(request: Request) -> str:
     return (base + "-assistant-farm")[:128]
 
 
-_store_lock = threading.RLock()
-
-def _store_locked(fn):
-    """Serialize read-modify-write store operations.
-
-    Chat/settings/agent writes all replace the same JSON file. Without a
-    process-wide lock, two concurrent requests can both read the same old
-    snapshot and the later writer silently drops the earlier chat/metadata.
-    """
-    @functools.wraps(fn)
-    def wrapper(*args, **kwargs):
-        with _store_lock:
-            return fn(*args, **kwargs)
-    return wrapper
-
-
 def _history_path(owner: str) -> str:
     d = os.path.join(runtime_paths.data_dir(), "config", "assistant")
     os.makedirs(d, exist_ok=True)
@@ -193,45 +478,6 @@ def _terminal_target(owner: str, key: str = "") -> str:
     return t if t in ("sandbox", "farm", "companion") else "sandbox"
 
 
-def _native_shell(ctx: dict) -> str:
-    """'farm' or 'companion' when the chat's selected machine has its own
-    shell, else ''. Selecting such a machine is the user's choice of where
-    commands run, so it gives the chat run_terminal there even when the
-    Open Terminal sandbox toggle is off, and it must never start or use the
-    sandbox instead."""
-    t = str((ctx or {}).get("terminal_target") or "sandbox")
-    if t == "farm" and ((ctx or {}).get("farm_native")
-                        or (ctx or {}).get("farm_native_admin")):
-        return "farm"
-    if t == "companion" and (ctx or {}).get("desktop_agent_connected"):
-        return "companion"
-    return ""
-
-
-def _skill_run_note(slug: str, files: list, shell: str) -> str:
-    """Tell the model where a skill's scripts live and where they can run.
-    The store is on the farm host, so only the farm-native shell can run
-    them in place; any other backend does not have these files."""
-    if not any(str(f).startswith("scripts/") for f in files or []):
-        return ""
-    base = os.path.join(skills.store_dir(), slug)
-    if shell == "farm":
-        return ("\n\nRun this skill's scripts on the farm host with "
-                f"run_terminal from the skill folder: cwd={base} (paths in "
-                "the instructions such as scripts/x.sh are relative to it).")
-    where = {"companion": "the companion machine",
-             "sandbox": "the Open Terminal sandbox"}.get(shell, "")
-    if where:
-        return ("\n\nThis skill's scripts live on the farm host at " + base +
-                f"; {where} does not have them. To run them, call "
-                "machine_select with machine='farm' (admin only) and use "
-                "run_terminal there, or ask the user. Do not recreate the "
-                f"scripts on {where}.")
-    return ("\n\nThis skill's scripts live on the farm host at " + base +
-            ". This chat has no shell; ask the user to select the farm "
-            "machine to run them.")
-
-
 def _terminal_backend_label(owner: str, key: str = "") -> str:
     target = _terminal_target(owner, key)
     if target == "farm":
@@ -245,89 +491,11 @@ def _terminal_backend_label(owner: str, key: str = "") -> str:
     return "sandbox"
 
 
-def _resolve_machine_override(owner: str, explicit: str):
-    """Resolve an optional per-call machine/backend override.
-
-    Returns ``(target, harness_id, label, error)``. ``target`` is ``None``
-    when no override was supplied. An error string is ready to return.
-    """
-    explicit = str(explicit or "").strip()
-    if not explicit:
-        return None, "", "", ""
-    low = explicit.lower()
-    if low in ("sandbox", "open-terminal", "open_terminal", "open terminal"):
-        return "sandbox", "", "", ""
-    if low in ("farm", "farm-host", "farm_host", "farm-native",
-               "farm_native", "farm host", "native"):
-        return "farm", "", "", ""
-    try:
-        hs = companion_harness.harnesses(owner, include_offline=True)
-    except Exception:
-        hs = []
-    match = next((h for h in hs if h.get("id") == explicit
-                  or str(h.get("name") or "").lower() == low), None)
-    if match is None:
-        return "", "", "", f"[error] unknown machine: {explicit}"
-    if not match.get("connected"):
-        return "", "", "", (f"[error] machine is offline: "
-                            f"{match.get('name') or explicit}. No command was run.")
-    hid = str(match.get("id") or "")
-    return "companion", hid, "companion:" + str(match.get("name") or hid), ""
-
-
-_ASSISTANT_CONFIG_CACHE: dict = {}
-
-
 def _invalidate_config_cache(owner: str = "") -> None:
     if owner:
         _ASSISTANT_CONFIG_CACHE.pop(owner, None)
     else:
         _ASSISTANT_CONFIG_CACHE.clear()
-
-
-_SETTINGS_KEYS = {
-    "chat_model", "vision_model", "audio_model", "embedding_model",
-    "tts_model", "decision_model", "collection", "system_prompt",
-    "assistant_name",
-    "temperature", "max_tokens", "skills", "mcp_servers", "plugin_tools",
-    "prompts", "terminal", "terminal_target", "desktop_harness",
-    "context_compact_percent", "context_compaction", "agent_profile",
-    "bypass_permissions", "board_unified_model", "agent_models",
-    "planner_model", "harness_backend", "harness_model",
-    "memory_graph", "memory_rerank", "memory_vectors", "memory_route_model", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
-    "continue_mode", "continue_order", "parallel_tools", "prompt_cache", "strict_tools", "auto_reindex",
-    "thinking_level", "thinking_by_model", "composer_model",
-}
-
-_BOOL_SETTINGS = {
-    "terminal", "bypass_permissions", "board_unified_model",
-    "memory_graph", "memory_rerank", "memory_vectors", "auto_dream_enabled", "code_mode",
-    "continue_mode", "strict_tools", "auto_reindex",
-}
-
-# Direct Ollama Cloud inference for the Assistant only. The provider key lives
-# in the farm secrets vault; cloud models are granted per user exactly like
-# farm models. Other farm features keep using llama-swap.
-OLLAMA_CLOUD_BASE = os.environ.get(
-    "OLLAMA_CLOUD_BASE", "https://ollama.com").rstrip("/")
-PROVIDER_BRIDGE_BASE = os.environ.get(
-    "FARM_PROVIDER_BRIDGE_URL",
-    "http://127.0.0.1:" + os.environ.get("FARM_PROVIDER_BRIDGE_PORT", "8197"),
-).rstrip("/")
-OLLAMA_CLOUD_CONTEXT = 32768
-
-# Ollama Cloud's /api/tags does not carry capability metadata, so classify
-# vision-capable cloud families by name. Unknown models stay chat-only.
-_OLLAMA_VISION_HINTS = (
-    "vl", "vision", "llava", "moondream", "pixtral", "internvl",
-    "minicpm-v", "gemma3", "granite3.2-vision", "llama3.2-vision",
-    "qwen2.5-vl", "qwen3-vl",
-)
-
-
-def _ollama_vision_model(name: str) -> bool:
-    n = str(name or "").lower()
-    return any(h in n for h in _OLLAMA_VISION_HINTS)
 
 
 def _control_identity() -> bool:
@@ -369,156 +537,6 @@ def _migrate_legacy_cloud(owner: str) -> None:
         pass
 
 
-def _save_cloud_models(models, owner: str = "") -> None:
-    names, caps = [], {}
-    for m in (models or []):
-        if isinstance(m, dict):
-            name = str(m.get("name") or m.get("model") or "").strip()[:160]
-            if not name:
-                continue
-            c = [str(x)[:32] for x in (m.get("capabilities") or [])][:24]
-        else:
-            name = str(m).strip()[:160]
-            c = []
-        if not name:
-            continue
-        if name not in names:
-            names.append(name)
-        if c:
-            caps[name] = c
-    try:
-        with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-            if not isinstance(d, dict):
-                d = {}
-            if owner:
-                users = d.get("ollama_user_models")
-                if not isinstance(users, dict):
-                    users = {}
-                users[owner] = {"models": names[:200], "caps": caps}
-                d["ollama_user_models"] = users
-            else:
-                d["ollama_models"] = names[:200]
-                d["ollama_model_caps"] = caps
-            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-    except Exception:
-        pass
-
-
-def _save_cloud_concurrency(n) -> None:
-    try:
-        with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-            if not isinstance(d, dict):
-                d = {}
-            d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
-            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-    except Exception:
-        pass
-
-
-def _save_cloud_contexts(vals: dict) -> None:
-    try:
-        with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-            if not isinstance(d, dict):
-                d = {}
-            clean = {}
-            for k, v in (vals or {}).items():
-                try:
-                    n = int(v)
-                except Exception:
-                    continue
-                if n > 0:
-                    clean[str(k)[:160]] = n
-            d["ollama_model_contexts"] = clean
-            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-    except Exception:
-        pass
-
-
-def _context_from_show(data: dict) -> int:
-    info = data.get("model_info") if isinstance(data, dict) else {}
-    if isinstance(info, dict):
-        for k, v in info.items():
-            if "context_length" in str(k).lower():
-                try:
-                    n = int(v)
-                    if n > 0:
-                        return n
-                except Exception:
-                    pass
-    params = str((data or {}).get("parameters") or "")
-    for line in params.splitlines():
-        if line.strip().startswith("num_ctx"):
-            try:
-                return int(line.split()[-1])
-            except Exception:
-                pass
-    return 0
-
-
-async def _refresh_cloud_contexts(names: list[str], owner: str = "") -> dict:
-    key = secrets_vault.get_ollama_api_key(owner)
-    if not key or not names:
-        return {}
-    headers = {"Authorization": f"Bearer {key}"}
-    existing = assistant_agents.cloud_contexts()
-    names = [n for n in names if n not in existing]
-    out = dict(existing)
-    if not names:
-        return out
-
-    async def one(client, name):
-        try:
-            r = await client.post(OLLAMA_CLOUD_BASE + "/api/show",
-                                  json={"model": name}, headers=headers)
-            if r.status_code == 200:
-                n = _context_from_show(r.json())
-                if n > 0:
-                    out[name] = n
-        except Exception:
-            pass
-
-    try:
-        timeout = httpx.Timeout(12.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            await asyncio.gather(*(one(client, n) for n in names[:40]))
-    except Exception:
-        pass
-    if out:
-        _save_cloud_contexts(out)
-    return out
-
-
-def _cloud_model_caps(name: str, owner: str = "") -> list:
-    try:
-        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if owner:
-            ent = (d.get("ollama_user_models") or {}).get(owner) or {}
-            caps = ent.get("caps") or {}
-        else:
-            caps = d.get("ollama_model_caps") if isinstance(d, dict) else {}
-        v = caps.get(name) if isinstance(caps, dict) else None
-        return [str(x) for x in v] if isinstance(v, list) else []
-    except Exception:
-        return []
-
-
-def _cloud_supports(name: str, capability: str, owner: str = "") -> bool:
-    caps = _cloud_model_caps(name, owner)
-    if caps:
-        return capability in caps
-    # Older caches stored names only; fall back to the name heuristic.
-    if capability == "vision":
-        return _ollama_vision_model(name)
-    return False
-
-
-def _cloud_model_allowed(mid: str, owner: str = "") -> bool:
-    return bool(secrets_vault.ollama_api_key_set(owner))
-
-
 def _cloud_model_known(mid: str, owner: str = "") -> bool:
     if not mid.startswith("ollama:"):
         return bool(assistant_agents.model_config(mid))
@@ -536,19 +554,6 @@ def _check_cloud_model(mid: str, owner: str = "") -> None:
         raise HTTPException(404, f"model '{mid}' not found")
 
 
-_DEFAULT_PERMISSIONS = [
-    {"action": "*", "resource": "*", "effect": "allow"},
-    {"action": "edit", "resource": "*", "effect": "ask"},
-    {"action": "shell", "resource": "*", "effect": "ask"},
-    {"action": "plugin", "resource": "*", "effect": "ask"},
-    {"action": "skill", "resource": "*", "effect": "allow"},
-    {"action": "skill_write", "resource": "*", "effect": "ask"},
-    {"action": "agent_write", "resource": "*", "effect": "ask"},
-    {"action": "mcp_resource", "resource": "*", "effect": "allow"},
-    {"action": "mcp_prompt", "resource": "*", "effect": "allow"},
-]
-
-
 def _load_permissions(owner: str, key: str = "") -> list:
     data = _read_store(owner, key)
     rules = data.get("permissions")
@@ -560,64 +565,6 @@ def _save_permissions(owner: str, key: str, rules: list) -> None:
     data = _read_store(owner, key)
     data["permissions"] = rules[-500:]
     _write_store(owner, data, key)
-
-
-def _permission_action_resource(name: str, args: dict, spec: dict):
-    kind = spec.get("kind")
-    args = args if isinstance(args, dict) else {}
-    if kind == "fs":
-        op = str(spec.get("op") or name)
-        path = str(args.get("path") or "").strip()
-        if op in ("write", "edit"):
-            return "edit", path or "*"
-        if op == "patch":
-            return "edit", "*"
-        if op in ("worktree_create", "worktree_remove"):
-            return "edit", str(args.get("path") or "*")
-        if op in ("vcs_status", "vcs_diff", "vcs_branch_list",
-                  "worktree_list", "project_context", "snapshot_list"):
-            return "read", "*"
-        pattern = str(args.get("pattern") or "").strip()
-        return "read", path or pattern or "*"
-    if kind == "plugin":
-        return "plugin", (str(spec.get("plugin") or "") + ":" +
-                          str(spec.get("tool") or ""))
-    if kind == "skill":
-        return "skill", str(args.get("slug") or "")
-    if kind == "skill_write":
-        return "skill_write", str(args.get("slug") or args.get("name") or args.get("path") or "*")
-    if kind == "agent_write":
-        return "agent_write", str(args.get("slug") or args.get("name") or args.get("path") or "*")
-    if kind == "prompt_write":
-        return "prompt_write", str(args.get("path") or "*")
-    if kind == "mcp_resource":
-        return "mcp_resource", str(args.get("uri") or "*")
-    if kind == "mcp_info":
-        return "mcp_resource", "*"
-    if kind == "mcp_prompt":
-        return "mcp_prompt", str(args.get("name") or "*")
-    if kind == "terminal":
-        return "shell", str(args.get("command") or "").strip()
-    return "", ""
-
-
-def _permission_effect(action: str, resource: str, rules: list) -> str:
-    effect = "ask"
-    for r in list(_DEFAULT_PERMISSIONS) + list(rules or []):
-        ra = str((r or {}).get("action") or "")
-        rr = str((r or {}).get("resource") or "*")
-        if ra != "*" and ra != action:
-            continue
-        if fnmatch.fnmatchcase(resource, rr):
-            effect = str((r or {}).get("effect") or "ask")
-    return effect if effect in ("allow", "ask", "deny") else "ask"
-
-
-def _permission_saved_pattern(action: str, resource: str) -> str:
-    if action == "shell":
-        parts = resource.split()
-        return (parts[0] + " *") if len(parts) > 1 else (resource or "*")
-    return resource or "*"
 
 
 async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
@@ -688,25 +635,6 @@ async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
     _alog("permission_denied owner=%s action=%s resource=%s",
           owner, action, resource)
     return f"[denied] user rejected {action} on '{resource}'"
-
-
-_STYLE_MAX_TOKENS = {
-    "roleplay": 512,
-    "writing": 1024,
-    "review": 1024,
-}
-
-
-def _style_max_tokens(style: str) -> int:
-    return int(_STYLE_MAX_TOKENS.get(str(style or "").strip().lower(), 0))
-
-
-_BUILTIN_AGENTS = []
-
-_BUILTIN_COMMANDS = [
-    {"name": "explain", "description": "Explain the selected code or path.",
-     "template": "Explain this clearly with short examples: $ARGUMENTS"},
-]
 
 
 def _load_agent_profiles(owner: str, key: str = "") -> list:
@@ -855,120 +783,6 @@ def _save_commands(owner: str, key: str, vals: list) -> None:
     _write_store(owner, data, key)
 
 
-def _commands(owner: str, key: str = "") -> list:
-    custom = {str(c.get("name")): c for c in commands_store.list_commands()
-              if c.get("name")}
-    out = []
-    for base in _BUILTIN_COMMANDS:
-        out.append(dict(base, **custom.pop(base["name"], {})))
-    out.extend(custom.values())
-    return out
-
-
-def _expand_command(text: str, owner: str, key: str, extra=None) -> tuple:
-    """Return (expanded_text, command_or_none)."""
-    import shlex
-    raw = str(text or "")
-    if not raw.startswith("/"):
-        return raw, None
-    try:
-        parts = shlex.split(raw[1:])
-    except ValueError:
-        return raw, None
-    if not parts:
-        return raw, None
-    name, args = parts[0], parts[1:]
-    cmd = next((c for c in (list(_commands(owner, key)) + list(extra or []))
-                if c.get("name") == name), None)
-    if not cmd:
-        return raw, None
-    tpl = str(cmd.get("template") or "")
-    raw_tpl = tpl
-    tpl = tpl.replace("$ARGUMENTS", " ".join(args))
-    for i in range(1, 10):
-        tpl = tpl.replace("$" + str(i), args[i - 1] if i <= len(args) else "")
-    if "$ARGUMENTS" not in raw_tpl and not any(
-            "$" + str(i) in raw_tpl for i in range(1, 10)) and args:
-        tpl = tpl.rstrip() + "\n\n" + " ".join(args)
-    cmd = dict(cmd)
-    cmd["_args"] = args
-    return tpl, cmd
-
-
-def _mcp_prompt_commands(ctx: dict, selected=None) -> list:
-    out = []
-    sel = set(selected) if selected is not None else None
-    for row in (ctx.get("mcp") or []):
-        ns = str(row.get("namespace") or "")
-        if not ns or (sel is not None and ns not in sel):
-            continue
-        for pr in (row.get("prompts") or []):
-            name = str(pr.get("name") or "")
-            if not name:
-                continue
-            out.append({
-                "name": ns + ":" + name,
-                "description": str(pr.get("description") or
-                                   ("MCP prompt " + name))[:300],
-                "template": "$ARGUMENTS",
-                "mcp": {"namespace": ns, "name": name,
-                        "arguments": pr.get("arguments") or []},
-            })
-    return out
-
-
-def _prompt_commands(ctx: dict, selected=None) -> list:
-    """Installed prompt templates as slash commands."""
-    try:
-        from farm_addons import prompts as prompt_store
-    except Exception:
-        return []
-    picked = ctx.get("prompts") or []
-    sel = set(selected) if selected is not None else None
-    out = []
-    for p in picked:
-        slug = str(p.get("slug") or "")
-        if not slug or (sel is not None and slug not in sel):
-            continue
-        full = prompt_store.get_prompt(slug)
-        if not full:
-            continue
-        out.append({"name": slug,
-                    "description": str(p.get("description") or p.get("name") or slug),
-                    "template": full.get("body") or "",
-                    "model": str(p.get("model") or ""),
-                    "agent": str(p.get("agent") or ""),
-                    "prompt_slug": slug})
-    return out
-
-
-async def _render_mcp_prompt(cmd: dict, args: list) -> str:
-    spec = cmd.get("mcp") or {}
-    conn = mcp_manager.get_by_namespace(str(spec.get("namespace") or ""))
-    if conn is None or getattr(conn, "status", "") != "connected":
-        return "[error] MCP server is not connected"
-    names = [str(x) for x in (spec.get("arguments") or [])]
-    data = {}
-    for i, val in enumerate(args):
-        if i < len(names) and names[i]:
-            data[names[i]] = val
-    try:
-        res = await mcp_manager.get_prompt(
-            conn.id, str(spec.get("name") or ""), data)
-    except Exception as e:  # noqa: BLE001
-        return "[error] MCP prompt failed: " + str(e)
-    msgs = getattr(res, "messages", None) or []
-    parts = []
-    for m in msgs:
-        role = getattr(m, "role", "user")
-        content = getattr(m, "content", m)
-        text = getattr(content, "text", None)
-        if text is None and isinstance(content, list):
-            text = " ".join(getattr(x, "text", str(x)) for x in content)
-        parts.append(f"[{role}] {text if text is not None else content}")
-    return "\n\n".join(parts)[:20000] or "[empty MCP prompt]"
-
-
 def _load_providers(owner: str, key: str = "") -> list:
     data = _read_store(owner, key)
     vals = data.get("providers")
@@ -1026,79 +840,6 @@ def _public_providers(owner: str, key: str = "") -> list:
     return out
 
 
-_FARM_ADDR_CACHE = {"at": 0.0, "ips": frozenset()}
-
-
-def _farm_addresses() -> frozenset:
-    """every address of this host and of the farm's machines (cached a minute)"""
-    import socket
-    import time as _t
-    if _t.time() - _FARM_ADDR_CACHE["at"] < 60:
-        return _FARM_ADDR_CACHE["ips"]
-    out = set()
-    try:
-        import config_loader as _cfg
-        for m in _cfg.machines.all():
-            for k in ("ip", "rdma_ip"):
-                v = str((m or {}).get(k) or "").strip()
-                if v:
-                    try:
-                        out.update(i[4][0].split("%")[0] for i in socket.getaddrinfo(v, None))
-                    except OSError:
-                        out.add(v)
-    except Exception:
-        pass
-    try:
-        import psutil
-        for addrs in psutil.net_if_addrs().values():
-            out.update(a.address.split("%")[0] for a in addrs
-                       if a.family in (socket.AF_INET, socket.AF_INET6))
-    except Exception:
-        try:
-            out.update(i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None))
-        except OSError:
-            pass
-    _FARM_ADDR_CACHE.update(at=_t.time(), ips=frozenset(out))
-    return _FARM_ADDR_CACHE["ips"]
-
-
-def _is_bridge(base_url) -> bool:
-    """the farm's own Anthropic bridge (it holds no models of its own; it forwards to Anthropic)"""
-    return str(base_url or "").strip().rstrip("/") == PROVIDER_BRIDGE_BASE.rstrip("/")
-
-
-def _provider_target_refused(base_url: str, key: str) -> str:
-    """Why a NON-ADMIN's own provider may not use this URL, or "". The farm sends those requests itself,
-    so a URL at this host (llama-swap, the gateway's keyless console path) or at a farm machine's
-    llama-server would reach every model and skip the key's model grants and quotas. Checked at save,
-    at discovery and again at every use (the name may resolve elsewhere later). Admins are not limited."""
-    import ipaddress
-    import socket
-    import urllib.parse
-    if not key:
-        return ""            # the console on this host
-    rec = access.key_record(key)
-    if rec and rec.get("admin"):
-        return ""
-    try:
-        host = urllib.parse.urlsplit(str(base_url or "")).hostname or ""
-    except ValueError:
-        return "the provider URL is not valid"
-    if not host:
-        return "the provider URL has no host"
-    try:
-        ips = {ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(host, None)}
-    except (OSError, ValueError):
-        return ""            # does not resolve: the request fails on its own
-    farm = _farm_addresses()
-    for ip in ips:
-        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast \
-                or str(ip) in farm:
-            return ("a provider may not point at this farm or one of its machines: "
-                    "use the farm's models directly (ask an admin for access)")
-    return ""
-
-
 def _provider_for_model(owner: str, key: str, model_id: str,
                         extra=None):
     mid = str(model_id or "")
@@ -1123,29 +864,6 @@ def _provider_for_model(owner: str, key: str, model_id: str,
                 "internal": _is_bridge(p.get("base_url")),
                 "context": int(contexts.get(model) or p.get("context") or 32768)}
     return None
-
-
-_CM_DISABLE = contextvars.ContextVar("farm_continue_disabled", default=False)
-_CM_READ_TIMEOUT = contextvars.ContextVar("farm_continue_read_timeout", default=0.0)
-
-
-def _is_quota_error(status: int, detail="") -> bool:
-    """True when a provider says this key is out of quota / rate-limited.
-
-    Continue mode switches to the next target only for these; ordinary 5xx
-    and transport errors stay on the current model's retry path.
-    """
-    try:
-        if int(status) in (402, 429):
-            return True
-    except Exception:
-        pass
-    d = str(detail or "").lower()
-    return any(k in d for k in (
-        "insufficient_quota", "quota", "rate limit", "rate_limit",
-        "ratelimit", "too many requests", "usage limit", "usage_limit",
-        "usage exceeded", "exceeded your current quota", "credits",
-        "billing", "out of tokens", "no more tokens"))
 
 
 def _continue_targets(owner: str, key: str, request: Request,
@@ -1223,41 +941,6 @@ def _continue_all(owner, key, request, settings, extra=None) -> list:
     st = dict(settings or {})
     st["continue_mode"] = True
     return _continue_targets(owner, key, request, "", extra_providers=extra)
-
-
-def _convo_transcript(convo) -> str:
-    rows = []
-    for m in (convo or []):
-        if isinstance(m, dict):
-            role = str(m.get("role") or "")
-            content = m.get("content")
-            tcs = m.get("tool_calls") or []
-        else:
-            role = str(getattr(m, "role", "") or "")
-            content = getattr(m, "content", "")
-            tcs = getattr(m, "tool_calls", None) or []
-        if not role:
-            continue
-        if role == "tool":
-            rows.append("[tool result] " + str(content or ""))
-        elif role == "assistant":
-            rows.append("Assistant: " + str(content or ""))
-            for tc in tcs:
-                if not isinstance(tc, dict):
-                    continue
-                fn = (tc.get("function") or {})
-                rows.append("Tool call " + str(fn.get("name") or "") + " " +
-                            str(fn.get("arguments") or ""))
-        elif role == "user":
-            rows.append("User: " + str(content or ""))
-        elif role == "system":
-            rows.append("System: " + str(content or ""))
-    return "\n\n".join(rows)[-60000:]
-
-
-def _continue_on(settings: dict) -> bool:
-    return (_setting_bool((settings or {}).get("continue_mode"))
-            and not _CM_DISABLE.get())
 
 
 def _continue_primary(owner: str, key: str, settings: dict | None = None) -> str:
@@ -1522,124 +1205,6 @@ def _thinking_kind(base: str, provider_kind: str = "") -> str:
     return "openai"
 
 
-def _openai_chat_url(base: str) -> str:
-    """OpenAI-compatible chat endpoint for a provider/proxy base URL.
-
-    Accepts both root bases (https://openrouter.ai/api) and bases that already
-    include /v1, /openai, /v1beta/openai, or the full /chat/completions path.
-    """
-    b = str(base or "").strip().rstrip("/")
-    if not b:
-        return ""
-    if b.endswith("/chat/completions"):
-        return b
-    if b.endswith(("/v1", "/openai", "/v1beta/openai", "/api/v1")):
-        return b + "/chat/completions"
-    return b + "/v1/chat/completions"
-
-
-def _openai_models_urls(base: str) -> list[str]:
-    b = str(base or "").strip().rstrip("/")
-    if not b:
-        return []
-    if b.endswith("/chat/completions"):
-        b = b[:-len("/chat/completions")]
-    if b.endswith(("/v1", "/openai", "/v1beta/openai", "/api/v1")):
-        return [b + "/models"]
-    return [b + "/v1/models", b + "/models"]
-
-
-_PROVIDER_CATALOG = [
-    {"id": "ollama", "name": "Ollama Cloud",
-     "base_url": "https://ollama.com", "auth": "admin", "models": [],
-     "docs": "https://ollama.com/settings/keys",
-     "note": "Farm-managed cloud. Configure the key below as an admin."},
-    {"id": "anthropic", "name": "Anthropic Claude",
-     "base_url": PROVIDER_BRIDGE_BASE, "auth": "bearer",
-     "kind": "anthropic", "internal": True,
-     "models": ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-5"],
-     "docs": "https://docs.anthropic.com/en/api/messages",
-     "note": "Enter your Anthropic key. The farm handles Claude's native API."},
-    {"id": "openrouter", "name": "OpenRouter",
-     "base_url": "https://openrouter.ai/api/v1", "auth": "bearer",
-     "models": ["anthropic/claude-sonnet-4", "openai/gpt-4o", "google/gemini-2.5-pro"],
-     "docs": "https://openrouter.ai/docs", "note": "OpenAI-compatible. One key, many models."},
-    {"id": "openai", "name": "OpenAI",
-     "base_url": "https://api.openai.com/v1", "auth": "bearer",
-     "models": ["gpt-4o", "gpt-4o-mini"], "docs": "https://platform.openai.com/docs"},
-    {"id": "deepseek", "name": "DeepSeek",
-     "base_url": "https://api.deepseek.com", "auth": "bearer",
-     "models": ["deepseek-chat", "deepseek-reasoner"],
-     "docs": "https://api-docs.deepseek.com"},
-    {"id": "qwen", "name": "Qwen / DashScope",
-     "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "auth": "bearer",
-     "models": ["qwen-plus", "qwen-max"],
-     "docs": "https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope"},
-    {"id": "gemini", "name": "Google Gemini",
-     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "auth": "bearer",
-     "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
-     "docs": "https://ai.google.dev/gemini-api/docs/openai"},
-    {"id": "opencode", "name": "OpenCode Cloud",
-     "base_url": "https://opencode.ai/inference/v1", "auth": "bearer",
-     "models": ["kimi-k2.5"], "docs": "https://opencode.ai/docs"},
-]
-
-def _provider_model_details(p: dict) -> tuple[list[str], dict]:
-    """Return model IDs plus per-model context sizes with legacy support."""
-    models, contexts = [], {}
-    raw_contexts = p.get("model_contexts") if isinstance(p.get("model_contexts"), dict) else {}
-    detail_contexts = {}
-    for d in (p.get("model_details") or []):
-        if isinstance(d, dict):
-            did = str(d.get("id") or d.get("model") or "").strip()
-            if did:
-                detail_contexts[did] = d.get("context") or d.get("context_length")
-    for item in (p.get("models") or []):
-        if isinstance(item, dict):
-            mid = str(item.get("id") or item.get("model") or "").strip()
-            ctx = item.get("context") or item.get("context_length")
-        else:
-            mid = str(item).strip()
-            ctx = detail_contexts.get(mid) or raw_contexts.get(mid)
-        if not mid:
-            continue
-        if mid not in models:
-            models.append(mid)
-        try:
-            if ctx:
-                contexts[mid] = max(1024, min(1048576, int(ctx)))
-        except (TypeError, ValueError):
-            pass
-    return models, contexts
-
-
-def _merge_provider_models(ctx: dict, providers) -> None:
-    """Provider models join the pickers by role: embedding models go only to
-    the embedding list, vision models to vision (and chat), the rest to chat."""
-    chat = ctx.setdefault("chat", [])
-    for p in (providers or []):
-        pid = str(p.get("id") or "")
-        models, _ = _provider_model_details(p)
-        emb = set(p.get("embedding_models") or [])
-        vis = set(p.get("vision_models") or [])
-        for m in models:
-            mid = "prov:" + pid + ":" + str(m)
-            if m in emb:
-                lst = ctx.setdefault("embedding", [])
-                if mid not in lst:
-                    lst.append(mid)
-                continue
-            if m in vis:
-                lst = ctx.setdefault("vision", [])
-                if mid not in lst:
-                    lst.append(mid)
-            if mid not in chat:
-                chat.append(mid)
-
-
-_PLUGIN_TOOLS_CACHE: dict = {}
-
-
 async def _desktop_plugin_catalog(owner: str, wait: float | None = None) -> dict:
     now = time.time()
     cached = _PLUGIN_TOOLS_CACHE.get(owner)
@@ -1677,68 +1242,8 @@ async def _desktop_plugin_catalog(owner: str, wait: float | None = None) -> dict
     return data
 
 
-def _filter_plugin_catalog(data: dict, allow) -> dict:
-    if allow is None:
-        return data
-    allowed = set(str(x) for x in (allow or []))
-    def pid(x): return str((x or {}).get("id") or "")
-    out = dict(data or {})
-    out["tools"] = [x for x in (data.get("tools") or []) if pid(x) in allowed]
-    out["commands"] = [x for x in (data.get("commands") or [])
-                       if str(x.get("plugin") or "") in allowed]
-    out["agents"] = [x for x in (data.get("agents") or [])
-                     if str(x.get("plugin") or "") in allowed]
-    out["plugins"] = [x for x in (data.get("plugins") or []) if pid(x) in allowed]
-    out["providers"] = [
-        x for x in (data.get("providers") or [])
-        if any(str(x.get("id") or "").startswith("plugin-" + a + "-")
-               for a in allowed)]
-    return out
-
-
 async def _desktop_plugin_tools(owner: str) -> list:
     return (await _desktop_plugin_catalog(owner)).get("tools", [])
-
-
-_SESSION_EVENT_TASKS: set = set()
-
-
-def _desktop_session_event(owner: str, event: str, data: dict) -> None:
-    """Fire-and-forget chat lifecycle event to desktop plugins."""
-    if not owner or not companion_harness.workspace(owner):
-        return
-
-    async def _run():
-        await companion_harness.enqueue_job(
-            owner, {"kind": "fs", "op": "plugin_transform",
-                    "args": {"stage": "session",
-                             "payload": {"event": event, **data}}}, 15)
-
-    try:
-        task = asyncio.create_task(_run())
-        _SESSION_EVENT_TASKS.add(task)
-        task.add_done_callback(_SESSION_EVENT_TASKS.discard)
-    except RuntimeError:
-        pass
-
-
-def _latest_user_text(messages) -> str:
-    for m in reversed(messages or []):
-        if str(m.get("role") or "") == "user":
-            t = str(m.get("content") or "").strip()
-            if t:
-                return t
-    return ""
-
-
-def _ensure_latest_user(messages, text: str):
-    if not text:
-        return messages
-    tail = messages[-4:] if isinstance(messages, list) else []
-    if any(str(m.get("role") or "") == "user" and
-           str(m.get("content") or "").strip() == text for m in tail):
-        return messages
-    return list(messages or []) + [{"role": "user", "content": text}]
 
 
 async def _desktop_plugin_transform(owner: str, stage: str,
@@ -1749,30 +1254,6 @@ async def _desktop_plugin_transform(owner: str, stage: str,
     if not res.get("ok") or not isinstance(res.get("data"), dict):
         return dict(payload or {}, allow=True)
     return res["data"]
-
-
-async def _expand_command_shells(text: str, owner: str, request) -> str:
-    """Run shell blocks for commands on the desktop harness only."""
-    import re
-    raw = str(text or "")
-    blocks = list(re.finditer(r"!`([^`]+)`", raw))
-    if not blocks:
-        return raw
-    if not companion_harness.connected(owner):
-        return re.sub(r"!`([^`]+)`",
-                      "[command block skipped: desktop harness required]", raw)
-    ws = companion_harness.workspace(owner)
-    if not ws:
-        return re.sub(r"!`([^`]+)`",
-                      "[command block skipped: workspace not set]", raw)
-    out = raw
-    for m in blocks:
-        res = await companion_harness.enqueue_job(
-            owner, {"kind": "terminal", "command": m.group(1), "cwd": ws}, 90)
-        text_out = str(res.get("output") or "") if res.get("ok") else (
-            "[command failed: " + str(res.get("error") or "unknown") + "]")
-        out = out.replace(m.group(0), text_out, 1)
-    return out
 
 
 def _settings_subscribe(owner: str) -> asyncio.Queue:
@@ -1786,46 +1267,6 @@ def _settings_unsubscribe(owner: str, q: asyncio.Queue) -> None:
 def _settings_publish(owner: str, settings: dict, client_id: str = "") -> None:
     assistant_events.publish(owner, {
         "type": "settings", "settings": settings, "client_id": client_id})
-
-
-_ASSISTANT_KDF_SALT = b"llama-rpc-farm/assistant/store/v1"
-
-
-def _is_companion(request: Request) -> bool:
-    """True when the request comes from the desktop companion app.
-
-    The companion sets a `farm_companion=1` cookie for the farm origin only
-    while its native terminal harness is enabled."""
-    try:
-        if (request.cookies.get("farm_companion") or "").strip() == "1":
-            return True
-        return (request.headers.get("x-farm-companion") or "").strip() == "1"
-    except Exception:
-        return False
-
-
-_PROJECT_CTX_CACHE: dict = {}
-
-
-async def _desktop_project_context(owner: str) -> list:
-    """Read AGENTS.md files from the companion workspace (cached briefly)."""
-    ws = companion_harness.workspace(owner)
-    if not ws:
-        return []
-    now = time.time()
-    cached = _PROJECT_CTX_CACHE.get(owner)
-    if cached and cached.get("workspace") == ws and now - cached.get("ts", 0) < 10:
-        return cached.get("files") or []
-    res = await companion_harness.enqueue_job(
-        owner, {"kind": "fs", "op": "project_context", "args": {}}, 30)
-    files = []
-    if res.get("ok") and isinstance(res.get("data"), dict):
-        for f in (res["data"].get("files") or []):
-            if isinstance(f, dict) and f.get("path") and f.get("text"):
-                files.append({"path": str(f["path"]),
-                              "text": str(f["text"])[:60000]})
-    _PROJECT_CTX_CACHE[owner] = {"ts": now, "workspace": ws, "files": files}
-    return files
 
 
 def _desktop_agent_state(request: Request) -> dict:
@@ -1946,16 +1387,6 @@ def _clean_messages(messages) -> list:
                     item.pop("tools", None)
         clean.append(item)
     return clean
-
-
-def _derive_title(messages, fallback: str = "New chat") -> str:
-    for m in (messages or []):
-        if not isinstance(m, dict) or m.get("role") != "user":
-            continue
-        text = re.sub(r"\s+", " ", str(m.get("content") or "")).strip()
-        if text:
-            return text[:60]
-    return fallback
 
 
 def _normalize_store(data: dict) -> dict:
@@ -2090,12 +1521,6 @@ def _save_history(owner: str, messages: list, key: str = "") -> None:
     _write_store(owner, data, key)
 
 
-def _setting_bool(value) -> bool:
-    if isinstance(value, bool):
-        return value
-    return str(value or "").strip().lower() in ("1", "true", "on", "yes")
-
-
 def _load_settings(owner: str, key: str = "") -> dict:
     s = _read_store(owner, key).get("settings")
     if not isinstance(s, dict):
@@ -2192,13 +1617,6 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
     _write_store(owner, data, key)
 
 
-def _find_chat(data: dict, chat_id: str):
-    for c in (data.get("conversations") or []):
-        if c.get("id") == chat_id:
-            return c
-    return None
-
-
 def _chat_backend(owner: str, key: str, chat_id: str) -> str:
     if not chat_id:
         return ""
@@ -2228,18 +1646,6 @@ def _set_chat_backend(owner: str, chat_id: str, key: str, backend: str,
         pass
 
 
-def _remember_deleted(data: dict, ids: list) -> None:
-    now = time.time()
-    tombstones = data.get("deleted_chats")
-    if not isinstance(tombstones, dict):
-        tombstones = {}
-    for cid in ids:
-        tombstones[str(cid)] = now
-    cutoff = now - 30 * 86400
-    data["deleted_chats"] = {k: v for k, v in tombstones.items()
-                             if float(v or 0) >= cutoff}
-
-
 @_store_locked
 def _delete_chats(owner: str, ids: list, key: str = "") -> list:
     data = _read_store(owner, key)
@@ -2255,89 +1661,6 @@ def _delete_chats(owner: str, ids: list, key: str = "") -> list:
         data["active_chat"] = kept[0]["id"] if kept else None
     _write_store(owner, data, key)
     return removed
-
-
-def _clean_harness_id(value) -> str:
-    v = str(value or "").strip()
-    return "" if v.lower() in ("none", "default", "farm", "sandbox") else v[:120]
-
-
-def _clean_workspace(value) -> str:
-    v = str(value or "").strip()
-    return "" if v.lower() in ("none", "null", "default", "farm", "sandbox") else v[:2000]
-
-
-def _clip_for_wire(s, cap: int) -> str:
-    s = str(s or "")
-    if len(s) <= cap:
-        return s
-    return s[:cap] + f"\n…[{len(s) - cap} chars truncated]…"
-
-
-def _trim_transcript_for_wire(messages, budget: int = 1_500_000) -> list:
-    """Shrink a transcript for the wire so huge chats open quickly.
-
-    Tool args/outputs and reasoning are clipped to modest caps; if the result
-    still exceeds ``budget`` bytes, the oldest messages keep their text but
-    drop their (large) tool-trace/reasoning. Message text is never dropped.
-    The model's own context is unaffected (segments are not sent to it).
-    """
-    out = []
-    src = [m for m in (messages or []) if isinstance(m, dict)]
-    n = len(src)
-    for idx, m in enumerate(src):
-        m = dict(m)
-        # Older messages keep their text but drop the (large) tool trace and
-        # reasoning; only the recent detail is needed for a fast open.
-        if idx < n - 30:
-            if m.get("segments") or m.get("reasoning"):
-                m.pop("segments", None)
-                m.pop("reasoning", None)
-                m["transcript_truncated"] = True
-            out.append(m)
-            continue
-        segs = m.get("segments")
-        if isinstance(segs, list):
-            ns = []
-            for s in segs:
-                if not isinstance(s, dict):
-                    continue
-                s = dict(s)
-                t = s.get("type")
-                if t == "tool":
-                    s["args"] = _clip_for_wire(s.get("args"), 1500)
-                    s["output"] = _clip_for_wire(s.get("output"), 4000)
-                elif t == "reasoning":
-                    s["text"] = _clip_for_wire(s.get("text"), 16000)
-                ns.append(s)
-            m["segments"] = ns
-        if m.get("reasoning"):
-            m["reasoning"] = _clip_for_wire(m.get("reasoning"), 16000)
-        out.append(m)
-    sizes = [len(json.dumps(m, ensure_ascii=False)) for m in out]
-    total = sum(sizes)
-    i = 0
-    while total > budget and i < len(out):
-        if out[i].get("segments") or out[i].get("reasoning"):
-            out[i].pop("segments", None)
-            out[i].pop("reasoning", None)
-            out[i]["transcript_truncated"] = True
-            new = len(json.dumps(out[i], ensure_ascii=False))
-            total -= sizes[i] - new
-            sizes[i] = new
-        i += 1
-    return out
-
-
-def _json_maybe_gzip(obj, request: Request) -> Response:
-    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-    ae = (request.headers.get("accept-encoding") or "").lower()
-    if len(body) >= 1024 and "gzip" in ae:
-        import gzip
-        return Response(content=gzip.compress(body), media_type="application/json",
-                        headers={"Content-Encoding": "gzip",
-                                 "Vary": "Accept-Encoding"})
-    return Response(content=body, media_type="application/json")
 
 
 def _chat_view(c: dict, active: str = "") -> dict:
@@ -2358,16 +1681,6 @@ def _chat_view(c: dict, active: str = "") -> dict:
             "model_override": str(c.get("model_override") or ""),
             "memory_scope": str(c.get("memory_scope") or "main"),
             "created": c.get("created"), "updated": c.get("updated"),
-            "archived": bool(c.get("archived")),
-            "active": c["id"] == active}
-
-
-def _chat_list_item(c: dict, active: str = "") -> dict:
-    return {"id": c["id"], "title": c.get("title") or "New chat",
-            "message_count": len(c.get("messages") or []),
-            "updated": c.get("updated"),
-            "workspace": _clean_workspace(c.get("workspace")),
-            "harness_id": _clean_harness_id(c.get("harness_id")),
             "archived": bool(c.get("archived")),
             "active": c["id"] == active}
 
@@ -2549,10 +1862,6 @@ async def search_sessions(request: Request, q: str = "", limit: int = 20):
             "results": _search_sessions(owner, _store_key(request), q, limit)}
 
 
-class ChatCreateIn(pydantic.BaseModel):
-    title: str = ""
-
-
 @router.post("/api/assistant/chats")
 async def create_chat(k: ChatCreateIn, request: Request):
     owner = _owner(request)
@@ -2569,10 +1878,6 @@ async def create_chat(k: ChatCreateIn, request: Request):
     return chat
 
 
-class ChatsDeleteIn(pydantic.BaseModel):
-    ids: list[str] = []
-
-
 @router.post("/api/assistant/chats/bulk-delete")
 async def delete_chats_bulk(k: ChatsDeleteIn, request: Request):
     owner = _owner(request)
@@ -2586,10 +1891,6 @@ async def delete_chats_bulk(k: ChatsDeleteIn, request: Request):
         "type": "chats", "action": "deleted", "chat_ids": removed,
         "client_id": assistant_events.client_id(request)})
     return {"ok": True, "deleted": removed, "chats": _list_chats(owner, key)}
-
-
-class RevertIn(pydantic.BaseModel):
-    index: int = 0
 
 
 @router.post("/api/assistant/chats/{chat_id}/revert")
@@ -2639,10 +1940,6 @@ async def export_chat(chat_id: str, request: Request):
             "pinned_docs": chat.get("pinned_docs") or []}
 
 
-class ForkIn(pydantic.BaseModel):
-    index: int | None = None
-
-
 @router.post("/api/assistant/chats/{chat_id}/fork")
 async def fork_chat(chat_id: str, k: ForkIn, request: Request):
     owner = _owner(request)
@@ -2670,13 +1967,6 @@ async def fork_chat(chat_id: str, k: ForkIn, request: Request):
     return _chat_view(chat, cid)
 
 
-class ImportChatIn(pydantic.BaseModel):
-    version: int = 1
-    title: str = "Imported chat"
-    messages: list = []
-    pinned_docs: list = []
-
-
 @router.post("/api/assistant/chats/import")
 async def import_chat(k: ImportChatIn, request: Request):
     owner = _owner(request)
@@ -2697,10 +1987,6 @@ async def import_chat(k: ImportChatIn, request: Request):
         "client_id": assistant_events.client_id(request)})
     _desktop_session_event(owner, "chat_imported", {"chat_id": cid})
     return _chat_view(chat, cid)
-
-
-class ArchiveIn(pydantic.BaseModel):
-    archived: bool = True
 
 
 @router.post("/api/assistant/chats/{chat_id}/archive")
@@ -2726,25 +2012,6 @@ async def get_chat(chat_id: str, request: Request, full: int = 0):
     if chat is None:
         raise HTTPException(404, "chat not found")
     return _json_maybe_gzip(chat, request)
-
-
-class ChatSaveIn(pydantic.BaseModel):
-    messages: list = []
-    title: str | None = None
-    pinned_docs: list[str] | None = None
-    workspace: str | None = None
-    harness_id: str | None = None
-    agent_profile: str | None = None
-
-
-class WorkspaceIn(pydantic.BaseModel):
-    workspace: str = ""
-    harness_id: str | None = None
-
-
-class ChatModelIn(pydantic.BaseModel):
-    # "" = use the default chat model from settings.
-    model: str = ""
 
 
 @router.post("/api/assistant/chats/{chat_id}/model")
@@ -2866,10 +2133,6 @@ async def delete_chat(chat_id: str, request: Request):
     return {"ok": True, "chats": _list_chats(owner, key)}
 
 
-class TerminalTargetIn(pydantic.BaseModel):
-    target: str = "sandbox"
-
-
 @router.post("/api/assistant/terminal-target")
 async def set_terminal_target(k: TerminalTargetIn, request: Request):
     owner = _owner(request)
@@ -2911,28 +2174,6 @@ async def assistant_notifications_remove(note_id: str, request: Request):
     if not assistant_notifications.remove(_owner(request), note_id):
         raise HTTPException(404, "notification not found")
     return {"ok": True}
-
-
-class AutomationIn(pydantic.BaseModel):
-    name: str = ""
-    cron: str = ""
-    kind: str = "task"
-    trigger_type: str = "cron"
-    trigger_event: str = ""
-    target: str = "sandbox"
-    command: str = ""
-    prompt: str = ""
-    model: str = ""
-    harness_id: str = ""
-    workspace: str = ""
-    offline_policy: str = "skip"
-    timeout: int = 60
-    max_rounds: int = 0
-    max_tokens: int = 0
-    enabled: bool = True
-    deliver: str = "inbox"
-    chat_id: str = ""
-    ask_options: list = []
 
 
 async def _automation_payload(k: AutomationIn, request: Request) -> dict:
@@ -3140,15 +2381,6 @@ async def _handle_decision_tool(args: dict, model: str, request: Request) -> str
     return json.dumps(out, ensure_ascii=False)[:12000]
 
 
-def _automation_public(j: dict) -> dict:
-    out = {k: v for k, v in j.items() if k not in ("key_enc",)}
-    try:
-        out["running"] = automation.is_running(j.get("id"))
-    except Exception:
-        out["running"] = False
-    return out
-
-
 @router.get("/api/assistant/automations")
 async def list_automations(request: Request):
     return {"jobs": [_automation_public(j)
@@ -3244,10 +2476,6 @@ async def get_history(request: Request):
     return {"messages": _load_history(_owner(request), _store_key(request))}
 
 
-class HistoryIn(pydantic.BaseModel):
-    messages: list = []
-
-
 @router.post("/api/assistant/history")
 async def put_history(k: HistoryIn, request: Request):
     owner = _owner(request)
@@ -3266,11 +2494,6 @@ async def clear_history(request: Request):
         "type": "chats", "action": "cleared", "chat_id": "",
         "client_id": assistant_events.client_id(request)})
     return {"ok": True}
-
-
-class SettingsIn(pydantic.BaseModel):
-    settings: dict = {}
-    client_id: str = ""
 
 
 @router.get("/api/assistant/settings")
@@ -3309,10 +2532,6 @@ async def put_assistant_settings(k: SettingsIn, request: Request):
     _settings_publish(owner, _load_settings(owner, store_key),
                       str(k.client_id or ""))
     return {"ok": True}
-
-
-class ProfileIn(pydantic.BaseModel):
-    profile: dict = {}
 
 
 @router.get("/api/assistant/agent-profiles")
@@ -3379,79 +2598,11 @@ async def list_agent_roles(request: Request):
     return {"roles": out}
 
 
-async def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
-    """Resolved backend catalog + per-host availability for one user."""
-    try:
-        global_settings = _load_settings_yaml_preserving(
-            settings_store.SETTINGS_FILE)
-    except Exception:
-        global_settings = {}
-    cfg = harness_backends.load_config(global_settings)
-    rec = access.key_record(key) if key else None
-    harnesses = companion_harness.harnesses(owner, include_offline=True)
-    try:
-        harnesses = list(harnesses) + [harness_local.farm_harness()]
-    except Exception:
-        pass
-    grants = harness_backends.granted(rec, cfg)
-    default = (str(settings.get("harness_backend") or "")
-               or harness_backends.default_definition(rec, cfg))
-    defs, availability = [], {}
-    for did, d in harness_backends.enabled_definitions(cfg).items():
-        if did != "farm" and grants is not None and did not in grants:
-            continue
-        res = harness_backends.resolve(did, harnesses, rec=rec, settings=cfg)
-        availability[did] = {"ok": bool(res.get("ok")),
-                             "code": str(res.get("code") or ""),
-                             "instance": res.get("instance")}
-        entry = {
-            "id": did,
-            "label": str(d.get("label") or did),
-            "driver": str(d.get("driver") or "native"),
-            "experimental": bool(d.get("experimental")),
-            "install_hint": str(d.get("install_hint") or ""),
-            "login_hint": str(d.get("login_hint") or ""),
-            "capabilities": d.get("capabilities") or {},
-            "permission_modes": harness_backends.permission_modes(cfg, did),
-            "available": bool(res.get("ok")),
-            "code": str(res.get("code") or ""),
-        }
-        inst = res.get("instance") or {}
-        # The model catalog is a property of the definition, not of whichever
-        # host resolve picked. Probe the farm host whenever it advertises the
-        # backend so a companion being first in the list never hides models.
-        try:
-            farm_has = any(
-                i.get("definition") == did
-                and i.get("harness_id") == harness_local.LOCAL_ID
-                for i in harness_backends.instances(harnesses))
-        except Exception:
-            farm_has = False
-        if did != "farm" and farm_has:
-            try:
-                model_info = await harness_local.probe_models(did)
-                entry["models"] = model_info.get("models") or []
-                entry["current_model"] = model_info.get("current") or ""
-            except Exception:
-                entry["models"] = []
-                entry["current_model"] = ""
-        defs.append(entry)
-    return {"default": default,
-            "granted": sorted(grants) if grants is not None else None,
-            "definitions": defs,
-            "instances": harness_backends.instances(harnesses),
-            "availability": availability}
-
-
 @router.get("/api/assistant/harness-backends")
 async def get_harness_backends(request: Request):
     owner = _owner(request)
     key = _store_key(request)
     return await _harness_backend_status(owner, key, _load_settings(owner, key))
-
-
-class HarnessBackendSelectIn(pydantic.BaseModel):
-    definition: str = ""
 
 
 @router.get("/api/assistant/harness-backends/models")
@@ -3510,10 +2661,6 @@ async def delete_agent_profile(agent_id: str, request: Request):
     return {"ok": True, "profiles": _agent_profiles(owner, key)}
 
 
-class AgentProfilesBulkIn(pydantic.BaseModel):
-    profiles: list = []
-
-
 @router.put("/api/assistant/agent-profiles")
 async def replace_agent_profiles(k: AgentProfilesBulkIn, request: Request):
     vals = []
@@ -3531,10 +2678,6 @@ async def replace_agent_profiles(k: AgentProfilesBulkIn, request: Request):
         vals.append(p)
     _save_agent_profiles(_owner(request), _store_key(request), vals)
     return {"ok": True}
-
-
-class CommandIn(pydantic.BaseModel):
-    command: dict = {}
 
 
 @router.get("/api/assistant/commands")
@@ -3597,10 +2740,6 @@ async def clear_assistant_permissions(request: Request):
     return {"ok": True}
 
 
-class ProvidersIn(pydantic.BaseModel):
-    providers: list = []
-
-
 @router.get("/api/assistant/providers")
 async def list_assistant_providers(request: Request):
     return {"providers": _public_providers(_owner(request),
@@ -3623,11 +2762,6 @@ async def put_assistant_providers(k: ProvidersIn, request: Request):
     return {"ok": True,
             "providers": _public_providers(_owner(request),
                                            _store_key(request))}
-
-
-class ProviderDiscoverIn(pydantic.BaseModel):
-    base_url: str = ""
-    api_key: str = ""
 
 
 @router.post("/api/assistant/providers/discover")
@@ -3702,11 +2836,6 @@ async def discover_assistant_provider(k: ProviderDiscoverIn, request: Request):
                 return {"ok": True, "base_url": base, "models": models,
                         "model_details": details, "source": url}
     raise HTTPException(502, "model discovery failed: " + "; ".join(errors[:4]))
-
-
-class CloudModelsIn(pydantic.BaseModel):
-    api_key: str = ""
-    concurrency: int | None = None
 
 
 @router.post("/api/assistant/cloud/models")
@@ -3784,29 +2913,6 @@ async def assistant_cloud_clear(request: Request):
     return {"ok": True, "key_set": False}
 
 
-_CLOUD_STATUS = {"ts": 0.0, "data": {}}
-_CLOUD_STATUS_TTL = 60.0
-
-
-def _cloud_balance_summary(data: dict) -> dict:
-    data = data if isinstance(data, dict) else {}
-    inc = data.get("included") or {}
-    pur = data.get("purchased") or {}
-    out = {"purchased_usd": pur.get("balance_usd")}
-    if isinstance(inc, dict) and "balance_usd" in inc:
-        out.update({
-            "included_usd": inc.get("balance_usd"),
-            "allowance_usd": inc.get("allowance_usd"),
-            "period_until": (inc.get("period") or {}).get("until"),
-        })
-    elif isinstance(inc, dict) and "session" in inc:
-        out["session_percent"] = (inc.get("session") or {}).get(
-            "remaining_percent")
-        out["weekly_percent"] = (inc.get("weekly") or {}).get(
-            "remaining_percent")
-    return out
-
-
 async def _cloud_status_data(owner: str, *, force: bool = False) -> dict:
     _migrate_legacy_cloud(owner)
     api_key = secrets_vault.get_ollama_api_key(owner)
@@ -3880,85 +2986,6 @@ async def assistant_usage_summary(request: Request, refresh: bool = False):
 
 
 # ---------------- capability config / context ----------------
-def _ids(models) -> list:
-    return [m.get("model_id") for m in (models or [])
-            if isinstance(m, dict) and m.get("model_id")]
-
-
-def _ids_with_variants(models) -> list:
-    """Base ids plus every granted `mid--variant` id.
-
-    Assistant dropdowns must offer variants the key is granted; the access
-    filter already narrowed the embedded `variants` list to those.
-    """
-    out = []
-    seen = set()
-    for m in (models or []):
-        if not isinstance(m, dict):
-            continue
-        mid = str(m.get("model_id") or "").strip()
-        if mid and mid not in seen:
-            seen.add(mid)
-            out.append(mid)
-        for v in (m.get("variants") or []):
-            if not isinstance(v, dict):
-                continue
-            lab = str(v.get("label") or "").strip()
-            if not lab:
-                continue
-            vid = f"{mid}--{lab}"
-            if vid not in seen:
-                seen.add(vid)
-                out.append(vid)
-    return out
-
-
-_STATUS_CACHE: dict = {}
-
-
-def _cached_status(key: str, fn, ttl: float = 8.0):
-    now = time.time()
-    hit = _STATUS_CACHE.get(key)
-    if hit and now - hit[0] < ttl:
-        return hit[1]
-    val = fn()
-    _STATUS_CACHE[key] = (now, val)
-    return val
-
-
-def _memory_state():
-    """Whether the memory stack (Qdrant) is usable right now."""
-    try:
-        s = qdrant.status()
-        docker_ok = bool((s.get("docker") or {}).get("available"))
-        c = s.get("container") or {}
-        if not docker_ok:
-            return False, "Docker is not installed"
-        if not c.get("exists"):
-            return False, "Qdrant is not installed"
-        if not c.get("running"):
-            return False, "Qdrant is stopped"
-        return True, ""
-    except Exception as e:  # noqa: BLE001
-        return False, public_error(e, "Qdrant check failed")
-
-
-def _prompts_context(request: Request) -> list:
-    try:
-        from farm_addons import prompts as prompt_store
-        tok = (access.request_key(request)
-               or access.request_token_from_scope(request.scope) or "").strip()
-        if tok:
-            rec = access.key_record(tok)
-            allow = (prompt_store.scope_for_record(rec, tok)
-                     if rec else set())
-        else:
-            allow = (None if (access.first_run() or access.is_admin(None))
-                     else set())
-        return [p for p in prompt_store.list_prompts()
-                if allow is None or p.get("slug") in allow]
-    except Exception:
-        return []
 
 
 def _context(request: Request) -> dict:
@@ -4145,66 +3172,6 @@ async def assistant_config(request: Request):
     return ctx
 
 
-def _context_prompt(ctx: dict, use_skills: bool, use_mcp: bool,
-                    skills_sel=None, mcp_sel=None) -> str:
-    lines = []
-    if use_skills and ctx.get("skills"):
-        sel = set(skills_sel) if skills_sel is not None else None
-        picked = [s for s in ctx["skills"]
-                  if sel is None or s.get("slug") in sel]
-        if picked:
-            lines.append(
-                f"Selected Skills: {len(picked)}. Call `skill_list` to discover "
-                "them, then `skill` to load one before applying it.")
-    if use_mcp and ctx.get("mcp"):
-        sel = set(mcp_sel) if mcp_sel is not None else None
-        picked = [s for s in ctx["mcp"]
-                  if sel is None or s.get("namespace") in sel]
-        rows = []
-        for s in picked:
-            ns = str(s.get("namespace") or "").strip()
-            if not ns:
-                continue
-            tools = [t for t in (s.get("tools") or [])
-                     if t.get("name") and scoping.tool_allowed(
-                         ns, str(t.get("name")))]
-            if not tools:
-                continue
-            rows.append(f"- {ns} ({len(tools)} tools)")
-        if rows:
-            lines.append(
-                "Available MCP servers. Their tools are exposed directly as "
-                "`mcp__<server>__<tool>`; call them when needed. Use "
-                "`mcp_server_instructions` only when you need that server's "
-                "specific guidance:")
-            lines.extend(rows)
-    return "\n".join(lines)
-
-
-DOC_CONTEXT_MARKER = "[farm-doc-context]"
-
-
-def _has_doc_context(messages) -> bool:
-    return bool(_doc_context_ids(messages))
-
-
-def _doc_context_ids(messages) -> set:
-    ids = set()
-    for m in (messages or []):
-        text = str(getattr(m, "content", "") or "")
-        if not text.startswith(DOC_CONTEXT_MARKER):
-            continue
-        first = text.split("\n", 1)[0]
-        tail = first[len(DOC_CONTEXT_MARKER):].strip()
-        ids.update(x.strip() for x in tail.split(",") if x.strip())
-    return ids
-
-
-class DocContextIn(pydantic.BaseModel):
-    collection: str
-    doc_ids: list[str] = []
-
-
 @router.post("/api/assistant/docs/context")
 async def assistant_doc_context(k: DocContextIn, request: Request):
     """Reconstruct uploaded docs once for insertion into chat history."""
@@ -4232,152 +3199,6 @@ async def assistant_doc_context(k: DocContextIn, request: Request):
         used.append(did)
     return {"text": "\n\n".join(parts), "doc_ids": used,
             "marker": DOC_CONTEXT_MARKER}
-
-
-def _format_memory_hits(hits: list) -> str:
-    if not hits:
-        return "No relevant memory chunks found."
-    lines = []
-    for h in hits:
-        where = str(h.get("source") or "?")
-        if h.get("chunk_index") is not None:
-            where += f" chunk {int(h['chunk_index']) + 1}/{h.get('chunk_count') or '?'}"
-        body = str(h.get("context") or h.get("text") or "")[:2000]
-        line = f"- [{where}] {body}"
-        if h.get("doc_id"):
-            line += f"\n  (doc_id {h['doc_id']})"
-        lines.append(line)
-    return "\n".join(lines)[:12000]
-
-
-def _memory_ts(value):
-    """Parse an epoch or ISO date/time into a float, else None."""
-    if value in (None, ""):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        pass
-    raw = str(value).strip().replace("Z", "+00:00")
-    try:
-        from datetime import datetime
-        return datetime.fromisoformat(raw).timestamp()
-    except ValueError:
-        pass
-    try:
-        from datetime import datetime
-        return datetime.strptime(raw[:10], "%Y-%m-%d").timestamp()
-    except ValueError:
-        return None
-
-
-async def _save_memory(collection: str, model: str, content: str,
-                      title: str = "", owner: str = "",
-                      subject: str = "", predicate: str = "", object: str = "",
-                      valid_from=None, valid_to=None, api_key: str = "",
-                      scope: str = "") -> str:
-    text = str(content or "").strip()
-    if not text:
-        return "[error] memory content is empty"
-    text = text[:12000]
-    # File-first brain: an explicit user-requested memory is durable and
-    # private to this identity. Callers without an owner keep the legacy
-    # Qdrant path (tests/scripts) and the old collection stays readable.
-    if owner:
-        try:
-            from farm_addons import memory_brain
-            body = ((title.strip() + "\n" + text) if title.strip() else text)
-            res = memory_brain.remember(
-                owner, scope=(str(scope or "").strip() or
-                              ("private:" + str(owner))), kind="fact",
-                text=body, origin="owner", session="interactive",
-                importance=7, source="assistant-memory",
-                subject=str(subject or ""), predicate=str(predicate or ""),
-                object=str(object or ""),
-                valid_from=_memory_ts(valid_from),
-                valid_to=_memory_ts(valid_to))
-            if res.get("stored"):
-                note = " (duplicate)" if res.get("duplicate") else ""
-                return f"Saved memory ({res['id']}){note} to the brain."
-            return ("[error] memory not stored: "
-                    + str(res.get("reason") or "ineligible"))
-        except Exception as e:  # noqa: BLE001
-            return f"[error] memory save failed: {e}"
-    vectors = await ingest.embed_texts(model, [text], api_key=api_key)
-    if not vectors or not vectors[0]:
-        return "[error] embedding model returned no vector"
-    pid = uuid.uuid4().hex
-    payload = {
-        "text": text, "context": text,
-        "source": "assistant-memory",
-        "title": (title or text[:80]).strip()[:120],
-        "doc_id": pid, "chunk_index": 0, "chunk_count": 1,
-        "created": time.time(),
-    }
-    # Qdrant upsert is PUT /points (POST is parsed as a delete request that
-    # requires an `ids` field). ingest.py already uses PUT for the same write.
-    st, body = await run_in_threadpool(
-        qdrant.request, "PUT",
-        f"/collections/{collection}/points?wait=true",
-        {"points": [{"id": pid, "vector": vectors[0], "payload": payload}]})
-    if st not in (200, 201, 202):
-        return f"[error] memory save failed: {body}"
-    return f"Saved memory ({pid}) to collection '{collection}'."
-
-
-def _scope_allowed(scope, allowed) -> bool:
-    """True when a memory scope satisfies the key's allowlist.
-
-    ``None``/``"*"`` means unrestricted; a pattern ending in ``*`` is a prefix
-    grant (for example ``board:*``). Default-deny otherwise.
-    """
-    if allowed is None:
-        return True
-    if "*" in allowed:
-        return True
-    scope = str(scope or "")
-    for pattern in allowed or ():
-        pat = str(pattern or "")
-        if pat == scope:
-            return True
-        if pat.endswith("*") and scope.startswith(pat[:-1]):
-            return True
-    return False
-
-
-def _rrf(lists, k=60):
-    """Reciprocal Rank Fusion across recall lanes (no score calibration)."""
-    scores, items = {}, {}
-    for rows in lists:
-        for rank, row in enumerate(rows):
-            key = row.get("doc_id") or row.get("id") or id(row)
-            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank + 1)
-            items.setdefault(key, row)
-    return [items[key] for key in sorted(scores, key=lambda x: -scores[x])]
-
-
-def _may_index_into(request, collection) -> bool:
-    """A code index may go into a new collection or one the caller owns,
-    never into (and so rebuild) another person's."""
-    coll = str(collection or "").strip()
-    if not coll:
-        return True
-    import memory_spaces
-    try:
-        exists = coll in qdrant.collections()
-    except Exception:  # noqa: BLE001
-        exists = True
-    return not exists or memory_spaces.owns_collection(request, coll)
-
-
-def _qdrant_lane_ok(collection, request) -> bool:
-    """A vector lane reads only the caller's own collections, admin or not:
-    chats never recall another person's memory (memory_spaces)."""
-    import memory_spaces
-    try:
-        return memory_spaces.owns_collection(request, collection)
-    except Exception:
-        return False
 
 
 async def _recall(collection: str, model: str, query: str, k: int,
@@ -4620,130 +3441,6 @@ async def _recall(collection: str, model: str, query: str, k: int,
 
 
 # ---------------- chat (streaming) ----------------
-class Msg(pydantic.BaseModel):
-    role: str
-    content: str
-
-
-class ChatIn(pydantic.BaseModel):
-    model: str
-    capability: str = "chat"
-    decision_model: str = ""
-    messages: list[Msg] = []
-    system_prompt: str = ""
-    temperature: float | None = None
-    max_tokens: int | None = None
-    image: str = ""
-    images: list[str] = []
-    skills: list[str] | None = None
-    mcp_servers: list[str] | None = None
-    plugin_tools: list[str] | None = None
-    prompts: list[str] | None = None
-    terminal_enabled: bool = False
-    collection: str = ""
-    embedding_model: str = ""
-    memory_k: int = 4
-    code_mode: bool = False
-    pinned_docs: list[str] = []
-    chat_id: str = ""
-    agent: str = ""
-    backend: str = ""
-    harness_model: str = ""
-    harness_id: str = ""
-    max_rounds: int = 0
-    no_continue: bool = False
-    tools_enabled: bool = True
-    continue_turn: bool = False
-    agent_memory: dict = {}
-    prompt_sections: dict = {}
-    agent_capabilities: dict = {}
-    # Thinking level for this turn only (default/off/low/medium/high/max);
-    # empty uses the saved per-model or global setting.
-    thinking: str = ""
-
-
-def _caps_disable_tools(caps) -> bool:
-    """True only for an explicit, non-empty all-false capability map."""
-    return (isinstance(caps, dict) and bool(caps)
-            and not any(bool(v) for v in caps.values()))
-
-
-def _check_model(mid: str) -> None:
-    if not mid:
-        raise HTTPException(400, "model is required")
-    if access.gate_open():
-        return
-    base_mid = mid.split("--")[0]
-    if _raw_is_private(base_mid):
-        raise HTTPException(404, f"model '{mid}' not found")
-    allow = access.view_allow()
-    if allow is not None and mid not in allow:
-        raise HTTPException(404, f"model '{mid}' not found")
-
-
-def _silent_wav_uri() -> str:
-    import wave
-    b = io.BytesIO()
-    with wave.open(b, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(16000)
-        w.writeframes(b"\x00\x00" * 1600)
-    return "data:audio/wav;base64," + base64.b64encode(b.getvalue()).decode()
-
-
-def _swap_running_models() -> set:
-    try:
-        st = swap_manager.status()
-        if not st.get("running"):
-            return set()
-        import urllib.request
-        with urllib.request.urlopen(
-                f"http://127.0.0.1:{st['port']}/running", timeout=5) as r:
-            data = json.loads(r.read() or b"{}")
-        return {str(m.get("model")) for m in (data.get("running") or [])
-                if m.get("model") and m.get("state") == "ready"}
-    except Exception:
-        return set()
-
-
-class WarmIn(pydantic.BaseModel):
-    models: list[str] = []
-    chat_id: str = ""
-    backend: str = ""
-
-
-# Messages the user sends while a main-chat turn runs. The page/TUI keep
-# them queued and also post them here; the running tool loop folds them in
-# at its next step and emits user_injected, and the client then drops them
-# from its queue. Anything not taken before the turn ends is discarded here
-# and the client sends it as a normal message.
-_STEER: dict = {}       # (owner, chat_id) -> [{"id", "text"}]
-_STEER_LIVE: dict = {}  # (owner, chat_id) -> running main-chat loops
-_STEER_MAX = 20
-
-
-def _steer_open(k) -> None:
-    _STEER_LIVE[k] = _STEER_LIVE.get(k, 0) + 1
-
-
-def _steer_close(k) -> None:
-    n = _STEER_LIVE.get(k, 0) - 1
-    if n > 0:
-        _STEER_LIVE[k] = n
-    else:
-        _STEER_LIVE.pop(k, None)
-        _STEER.pop(k, None)
-
-
-def _steer_drain(k) -> list:
-    return _STEER.pop(k, None) or []
-
-
-class SteerIn(pydantic.BaseModel):
-    chat_id: str
-    text: str
-    id: str = ""
 
 
 @router.post("/api/assistant/steer")
@@ -4910,341 +3607,6 @@ async def assistant_warm(w: WarmIn, request: Request):
     return {"ok": True, "models": models, "warmed": todo}
 
 
-DEFAULT_CONTEXT_COMPACT_PERCENT = 90
-
-
-def _model_context_tokens(model_id: str, provider_context: int | None = None) -> int:
-    """Per-request context window from the model's launch config.
-
-    llama.cpp's `--parallel N` splits the configured `--ctx-size` across N
-    slots, so each concurrent request (the chat or a sub-agent) only gets
-    `ctx-size / N`. Load-balanced replicas each keep their own full ctx-size —
-    load balancing adds slots without shrinking per-slot context.
-    """
-    if str(model_id or "").startswith("ollama:"):
-        # Use the model's discovered context (e.g. 1,048,576 for
-        # deepseek-v4.1-flash) instead of a 32k default. The per-model value
-        # is refreshed from Ollama /api/show into settings.ollama_model_contexts.
-        try:
-            return int(assistant_agents.cloud_context(model_id))
-        except Exception:
-            return OLLAMA_CLOUD_CONTEXT
-    if str(model_id or "").startswith("prov:"):
-        return int(provider_context or 32768)
-    if str(model_id or "").startswith("harness:"):
-        hb, hm = _parse_harness_model(model_id)
-        try:
-            ctx = harness_local.model_context(hb, hm)
-        except Exception:
-            ctx = 0
-        if ctx:
-            return ctx
-        # Adapters that do not advertise a window (Claude Code/Kiro today)
-        # fall back to the provider's published input window.
-        return {"claude-code": 200000, "codex": 256000,
-                "cursor": 200000, "kiro": 200000,
-                "copilot": 128000, "antigravity": 200000}.get(hb, 128000)
-    try:
-        # resolve base OR `mid--variant` ids from the effective config map
-        m = assistant_agents.model_config(model_id) or cfg.get_model(model_id) or {}
-        if hasattr(m, "get"):
-            flags = m.get("flags") or {}
-        else:
-            flags = getattr(m, "flags", {}) or {}
-        par = 1
-        try:
-            if (m.get("load_balance") if hasattr(m, "get") else None):
-                # each replica splits its own ctx-size by the per-replica cap
-                par = max(1, int((m.get("lb_max_inflight")
-                                  if hasattr(m, "get") else None)
-                                 or flags.get("parallel") or 1))
-            else:
-                par = max(1, int(flags.get("parallel") or 1))
-        except (TypeError, ValueError):
-            par = 1
-        for key in ("ctx-size", "c", "context-size", "n_ctx"):
-            if flags.get(key) is None:
-                continue
-            try:
-                n = int(flags[key])
-            except (TypeError, ValueError):
-                continue
-            if n > 0:
-                return max(1, n // par)
-    except Exception:
-        pass
-    return 8192
-
-
-def _context_too_large_text(model: str, used: int, limit: int) -> str:
-    return (f"Prompt too large for {model}: about {used:,} tokens, but this "
-            f"model's context window is {limit:,} tokens. Start a new chat, "
-            "remove attachments or pinned documents, or choose a model with a "
-            "larger context window.")
-
-
-def _model_failure_text(detail: str, model: str) -> str:
-    text = str(detail or "")
-    low = text.lower()
-    markers = (
-        "exceed_context_size", "exceeds the available context",
-        "context size", "context window", "n_ctx", "prompt is too long",
-        "too many tokens", "maximum context", "max context",
-        "requested tokens exceed",
-    )
-    if any(m in low for m in markers):
-        return (f"Prompt too large for {model}. The model rejected the request "
-                "because it exceeds its context window. Start a new chat, remove "
-                "attachments or pinned documents, or choose a model with a larger "
-                "context window.")
-    return "Model call failed: " + text
-
-
-def _estimate_tokens(messages) -> int:
-    # Conservative, dependency-free estimate. Four chars/token and a small
-    # per-message overhead; tool/image payloads are not counted here.
-    total = 0
-    for m in (messages or []):
-        content = (m.get("content") if isinstance(m, dict)
-                   else getattr(m, "content", ""))
-        total += 4 + (len(str(content or "")) + 3) // 4
-    return total
-
-
-def _msg_content(m) -> str:
-    return str((m.get("content") if isinstance(m, dict)
-                else getattr(m, "content", "")) or "")
-
-
-def _normalize_system_first(messages):
-    """Merge every system message into one leading system turn.
-
-    Some plugins (and the companion transform) prepend user/context turns,
-    which puts a system message later in the list. Qwen-family chat templates
-    reject that outright, so normalize before every model call.
-    """
-    systems, rest = [], []
-    for m in messages or []:
-        if not isinstance(m, dict):
-            continue
-        if str(m.get("role") or "") == "system":
-            c = str(m.get("content") or "").strip()
-            if c:
-                systems.append(c)
-        else:
-            rest.append(m)
-    if not systems:
-        return rest
-    return [{"role": "system", "content": "\n\n".join(systems)}] + rest
-
-
-def _compaction_split(messages, limit: int, percent: int = 90):
-    """Split history into (system, kept, dropped) under the model's window.
-
-    Deterministic: system blocks are trimmed first if they alone exceed the
-    budget, then the newest conversation turns that fit are kept. Returns the
-    dropped prefix (oldest turns) so callers can summarize it.
-    """
-    pct = max(50, min(100, int(percent or 90)))
-    budget = max(512, int(limit * pct / 100) - 512)
-    msgs = list(messages or [])
-    system, convo = [], []
-    for m in msgs:
-        role = m.get("role") if isinstance(m, dict) else getattr(m, "role", "")
-        (system if role == "system" else convo).append(m)
-
-    sys_tokens = _estimate_tokens(system)
-    if sys_tokens > budget and system:
-        max_chars = max(512, (budget * 4) // max(1, len(system)))
-        trimmed = []
-        for m in system:
-            c = _msg_content(m)
-            if len(c) > max_chars:
-                c = c[:max_chars] + "\n[context truncated to fit model window]"
-            trimmed.append({"role": "system", "content": c})
-        system = trimmed
-        sys_tokens = _estimate_tokens(system)
-
-    kept = []
-    used = sys_tokens
-    for m in reversed(convo):
-        t = _estimate_tokens([m])
-        if kept and used + t > budget:
-            break
-        kept.append(m)
-        used += t
-    kept.reverse()
-    dropped = convo[:len(convo) - len(kept)]
-    return system, kept, dropped, pct
-
-
-def _assemble_compacted(system, kept, summary: str, dropped: int,
-                        limit: int, pct: int):
-    """Combine system + optional rolling summary + kept turns into one leading
-    system message. Qwen-family chat templates reject a system message
-    anywhere except the first message, so never emit a second system turn."""
-    sys_text = "\n\n".join(
-        c for c in (_msg_content(m).strip() for m in system) if c)
-    summary = str(summary or "").strip()
-    if summary:
-        label = ("[conversation summary] Earlier turns were condensed to fit "
-                 f"this model's context window ({limit} tokens, {pct}% budget):")
-        block = label + "\n" + summary
-        sys_text = (sys_text + "\n\n" + block) if sys_text else block
-    if dropped:
-        marker = (f"[context compacted] {dropped} earlier conversation "
-                  "message(s) omitted to fit this model's configured "
-                  f"context window ({limit} tokens, {pct}% budget).")
-        if summary:
-            marker += " Prefer the summary above for context that is missing."
-        sys_text = (sys_text + "\n\n" + marker) if sys_text else marker
-    out = [{"role": "system", "content": sys_text}] if sys_text else []
-    out.extend(kept)
-    return out
-
-
-def _compact_messages(messages, limit: int, percent: int = 90):
-    """Keep system context + the newest turns under the model's real window.
-
-    Deterministic truncation fallback: old turns are dropped behind a visible
-    system marker. It never mutates the stored chat history.
-    """
-    system, kept, dropped, pct = _compaction_split(messages, limit, percent)
-    return (_assemble_compacted(system, kept, "", len(dropped), limit, pct),
-            len(dropped))
-
-
-def _agent_turn_blocks(messages):
-    """Group an agent transcript into atomic turns.
-
-    A `tool` message must stay attached to the assistant turn that issued the
-    matching tool_calls; dropping one without the other makes the next request
-    invalid. Group the convo (non-system) into ``[anchor, *attached_tools]``.
-    """
-    blocks, cur = [], []
-    for m in messages or []:
-        role = m.get("role") if isinstance(m, dict) else ""
-        if role == "tool" and cur:
-            cur.append(m)
-        else:
-            if cur:
-                blocks.append(cur)
-            cur = [m]
-    if cur:
-        blocks.append(cur)
-    return blocks
-
-
-def _compact_agent_messages(messages, limit, percent=90):
-    """Turn-aware compaction for a sub-agent loop.
-
-    Unlike the chat helper this never splits an assistant tool_calls turn from
-    its tool results. Returns ``(messages, dropped_messages, pct)``. The caller
-    must flush ``dropped_messages`` to episodic memory before dropping them.
-    """
-    pct = max(50, min(100, int(percent or 90)))
-    budget = max(512, int(limit * pct / 100) - 512)
-    msgs = list(messages or [])
-    system = [m for m in msgs
-              if (m.get("role") if isinstance(m, dict) else "") == "system"]
-    convo = [m for m in msgs
-             if (m.get("role") if isinstance(m, dict) else "") != "system"]
-    blocks = _agent_turn_blocks(convo)
-    used = _estimate_tokens(system)
-    kept = []
-    for block in reversed(blocks):
-        t = _estimate_tokens(block)
-        if kept and used + t > budget:
-            break
-        kept.append(block)
-        used += t
-    kept.reverse()
-    dropped_blocks = blocks[:len(blocks) - len(kept)]
-    dropped = [m for block in dropped_blocks for m in block]
-    sys_text = "\n\n".join(str(m.get("content") or "").strip()
-                           for m in system if str(m.get("content") or "").strip())
-    if dropped:
-        marker = (f"[context compacted] {len(dropped)} earlier message(s) "
-                  f"omitted to fit this agent's context window ({limit} "
-                  f"tokens, {pct}% budget).")
-        sys_text = (sys_text + "\n\n" + marker) if sys_text else marker
-    out = [{"role": "system", "content": sys_text}] if sys_text else []
-    out.extend(m for block in kept for m in block)
-    return out, dropped, pct
-
-
-def _agent_context_limit(model: str) -> int:
-    """Per-slot context for a sub-agent's model; 0 when unknown."""
-    try:
-        return max(0, int(assistant_agents.context_per_slot(model) or 0))
-    except Exception:  # noqa: BLE001
-        return 0
-
-
-def _flush_agent_context(agent: dict, dropped) -> None:
-    """Persist what compaction is about to drop, before it is dropped.
-
-    Writes an episodic record (non-promotable, ``session=run``) through the
-    memory brain when it is installed, and keeps a bounded copy on the agent
-    record. Never raises: memory is optional and must not block a turn.
-    """
-    if not dropped:
-        return
-    aid = str(agent.get("id") or "")
-    lines = []
-    for m in dropped[-40:]:
-        role = str(m.get("role") or "")
-        body = str(m.get("content") or "")
-        if body:
-            lines.append(f"{role}: {body[:1500]}")
-    text = "\n".join(lines).strip()
-    if not text:
-        return
-    try:
-        agent["context_summary"] = (
-            (str(agent.get("context_summary") or "") + "\n" + text).strip()
-        )[-8000:]
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        from farm_addons import memory_brain
-        mem = agent.get("memory") or {}
-        write = mem.get("write") if isinstance(mem.get("write"), list) else []
-        scope = str((write or [""])[0] or "").strip()
-        if not scope:
-            scope = "run:" + str(agent.get("run_id") or aid or "run")
-        memory_brain.remember(
-            agent.get("owner") or "",
-            scope=scope,
-            kind="episode",
-            text=memory_brain.redact(text)[:8000],
-            origin="agent",
-            session="run",
-            importance=4,
-            source="subagent-compaction",
-            run_id=str(agent.get("run_id") or aid or ""),
-            card_id=str(agent.get("board_card_id") or ""),
-        )
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        assistant_agents.add_step(
-            aid, "compact", "context",
-            f"flushed and dropped {len(dropped)} message(s)")
-    except Exception:  # noqa: BLE001
-        pass
-
-
-# Below this many tokens in the *unsummarized tail*, reuse the existing rolling
-# summary instead of paying for another summarization model call. This keeps a
-# sliding-window chat from summarizing on every single turn.
-SUMMARIZE_MIN_TAIL_TOKENS = 400
-SUMMARIZE_MAX_INPUT_CHARS = 60_000
-SUMMARIZE_MAX_MESSAGES = 240
-SUMMARIZE_MAX_OUTPUT_TOKENS = 700
-SUMMARIZE_TIMEOUT_SECONDS = 120.0
-
-
 def _chat_summary(owner: str, chat_id: str, key: str = "") -> dict:
     """Rolling summary persisted on the chat record (empty when absent)."""
     if not owner or not chat_id:
@@ -5278,12 +3640,6 @@ def _save_chat_summary(owner: str, chat_id: str, key: str, text: str,
     chat["summary_upto"] = max(0, int(upto or 0))
     chat["summary_anchor"] = str(anchor or "")[:64]
     _write_store(owner, data, key)
-
-
-def _summary_anchor(messages) -> str:
-    if not messages:
-        return ""
-    return hashlib.sha256(_msg_content(messages[0]).encode("utf-8")).hexdigest()[:32]
 
 
 async def _summarize_dropped(dropped, prev_summary: str, *, base: str,
@@ -5412,26 +3768,6 @@ async def _compact_with_summary(messages, limit: int, percent: int, *,
                 return out, len(dropped)
     out = _assemble_compacted(system, kept, summary, len(dropped), limit, pct)
     return out, len(dropped)
-
-
-
-
-def _terminal_harness(request: Request | None) -> bool:
-    try:
-        ua = str(request.headers.get("user-agent") or "").lower() if request else ""
-        return "llama-harness-tui" in ua
-    except Exception:
-        return False
-
-
-def _acp_mode_directive(c) -> str:
-    """Single per-turn directive prepended to ACP prompts. There is
-    no separate code mode: the model classifies the request."""
-    return ("[FARM HARNESS] Classify the request first: ordinary "
-            "conversation (stories, explanations, writing, questions) -> "
-            "answer directly and do not use tools; code/debugging or "
-            "explicit actions -> act and verify. Use a tool only when "
-            "it genuinely helps. ")
 
 
 def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
@@ -5902,442 +4238,8 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     return "\n\n".join(parts)
 
 
-_TERMINAL_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "run_terminal",
-        "description": (
-            "Run a shell command on the active terminal backend. "
-            "Use it for real execution: Python/Node/shell scripts, math and "
-            "data tasks, file conversion, building projects, and zipping "
-            "artifacts. If a needed package or tool is missing, install it "
-            "(pip3 install --user, npm install, or sudo apt-get install -y) "
-            "and continue. Set timeout_seconds for installs, builds, and "
-            "tests that may exceed two minutes; the Docker sandbox caps a "
-            "single wait at 300s. Only write files the user asked to keep or "
-            "download (under artifacts/); for content the user just wants to "
-            "see, render it in the chat reply instead of only writing a file."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "command": {"type": "string",
-                            "description": "Shell command to execute"},
-                "cwd": {"type": "string",
-                        "description": "Optional working directory"},
-                "machine": {"type": "string",
-                            "description": ("Optional one-call backend override: "
-                                            "'sandbox', 'farm'/'farm-host'/"
-                                            "'native', or a companion id/name. "
-                                            "Does not change the session's "
-                                            "selected machine.")},
-                "timeout_seconds": {
-                    "type": "integer", "minimum": 1, "maximum": 600,
-                    "description": ("Seconds to wait before reporting a "
-                                    "timeout. Default 120, max 600; the "
-                                    "Docker sandbox caps at 300.")},
-            },
-            "required": ["command"],
-        },
-    },
-}
-
-
-_MACHINE_LIST_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "machine_list",
-        "description": ("List the available execution backends: Open Terminal "
-                        "sandbox, farm-native shell, and connected companion "
-                        "machines. Shows the selected machine and terminal target."),
-        "parameters": {"type": "object", "properties": {}},
-    },
-}
-
-
-_MACHINE_SELECT_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "machine_select",
-        "description": ("Switch the active machine backend and optionally its "
-                        "workspace without asking the user. Use 'sandbox' for "
-                        "Open Terminal, 'farm' for the farm-native shell, or a "
-                        "companion id/name. The switch applies to subsequent "
-                        "terminal/tool calls in this turn."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "machine": {"type": "string",
-                            "description": "sandbox, farm, or companion id/name"},
-                "workspace": {"type": "string",
-                              "description": "Optional companion workspace path"},
-            },
-            "required": ["machine"],
-        },
-    },
-}
-
-
-_MEMORY_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "search_memory",
-        "description": (
-            "Search federated memory: the file brain (personal facts and "
-            "preferences), Obsidian notes (research/docs/admin), and the RAG "
-            "collection when configured. Use only when the user asks about "
-            "stored material, history, files, or facts that may be in memory. "
-            "Do not call this for ordinary conversation."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string",
-                          "description": "What to search memory for"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 12,
-                          "description": "Maximum chunks to return (default 4)"},
-            },
-            "required": ["query"],
-        },
-    },
-}
-
-
-_MEMORY_SAVE_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "save_memory",
-        "description": (
-            "Save a durable fact or preference the user explicitly asked you "
-            "to remember. Do not save ordinary chat, secrets, or credentials "
-            "unless the user explicitly asks. Use search_memory before saving "
-            "when unsure whether it already exists."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "content": {"type": "string",
-                            "description": "The memory text to save"},
-                "title": {"type": "string",
-                          "description": "Short title (optional)"},
-            },
-            "required": ["content"],
-        },
-    },
-}
-
-
-_CODE_INDEX_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "index_codebase",
-        "description": (
-            "Index a git workspace into a Qdrant code collection for code "
-            "search. Only call with an explicit farm-host workspace path. "
-            "The workspace must be inside a git repository; secrets and "
-            "ignored files are skipped."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string",
-                              "description": "Absolute farm-host git workspace path"},
-                "collection": {"type": "string",
-                               "description": "Optional Qdrant collection name"},
-            },
-            "required": ["workspace"],
-        },
-    },
-}
-
-
-_NOTE_SAVE_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "save_note",
-        "description": (
-            "Save a research note, document summary, todo list, or admin note "
-            "to the user's Obsidian vault. Use this for long-form knowledge, "
-            "not for personal preferences."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string",
-                          "description": "Short note title"},
-                "body": {"type": "string",
-                         "description": "Markdown body to save"},
-                "kind": {"type": "string",
-                         "enum": ["note", "diary", "research"],
-                         "description": "note (default), diary entry, or research"}},
-            "required": ["title", "body"],
-        },
-    },
-}
-
-
-_BOARD_SCRIPT = r'''#!/usr/bin/env python3
-import argparse, base64, json, os, time
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None
-    import msvcrt
-
-ROOT = os.path.dirname(os.path.abspath(__file__))
-EVENTS = os.path.join(ROOT, "events.jsonl")
-MD = os.path.join(ROOT, "BOARD.md")
-CONTRACT = os.path.join(ROOT, "CONTRACT.md")
-LOCK = os.path.join(ROOT, ".lock")
-
-def b64(v):
-    return base64.b64decode(v or "").decode("utf-8", "replace")
-
-def lock(exclusive):
-    f = open(LOCK, "a+")
-    if fcntl is not None:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-    else:
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
-    return f
-
-def unlock(f):
-    if fcntl is not None:
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-    else:
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-    f.close()
-
-def read_events(since, limit):
-    out = []
-    if not os.path.exists(EVENTS):
-        return out
-    with open(EVENTS, "r", encoding="utf-8") as fh:
-        for line in fh:
-            try:
-                ev = json.loads(line)
-            except Exception:
-                continue
-            if int(ev.get("seq") or 0) > since:
-                out.append(ev)
-    return out[-limit:]
-
-def cmd_init(a):
-    if not os.path.exists(CONTRACT):
-        with open(CONTRACT, "w", encoding="utf-8") as fh:
-            fh.write(b64(a.contract_b64)[:20000])
-    open(EVENTS, "a", encoding="utf-8").close()
-    open(MD, "a", encoding="utf-8").close()
-    print(json.dumps({"ok": True}))
-
-def cmd_post(a):
-    text = b64(a.text_b64)[:4000]
-    try:
-        files = json.loads(b64(a.files_b64) or "[]")
-    except Exception:
-        files = []
-    files = [str(x)[:300] for x in files[:50]]
-    f = lock(True)
-    try:
-        seq = 0
-        if os.path.exists(EVENTS):
-            with open(EVENTS, "r", encoding="utf-8") as fh:
-                seq = sum(1 for _ in fh)
-        ev = {"seq": seq + 1, "ts": time.time(), "agent": a.agent[:80],
-              "type": a.type[:24], "text": text, "files": files}
-        with open(EVENTS, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
-        with open(MD, "a", encoding="utf-8") as fh:
-            fh.write("\n## [%s] %s - %s\n\n%s\n" % (
-                time.strftime("%H:%M:%S"), ev["agent"], ev["type"], text))
-            if files:
-                fh.write("\nFiles: " + ", ".join(files) + "\n")
-        print(json.dumps({"ok": True, "seq": ev["seq"]}))
-    finally:
-        unlock(f)
-
-def cmd_read(a):
-    f = lock(False)
-    try:
-        events = read_events(a.since, a.limit)
-        contract = ""
-        if a.include_contract and os.path.exists(CONTRACT):
-            with open(CONTRACT, "r", encoding="utf-8") as fh:
-                contract = fh.read()
-        print(json.dumps({"events": events, "contract": contract}))
-    finally:
-        unlock(f)
-
-def cmd_contract_set(a):
-    text = b64(a.text_b64)[:20000]
-    f = lock(True)
-    try:
-        with open(CONTRACT, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        print(json.dumps({"ok": True}))
-    finally:
-        unlock(f)
-
-p = argparse.ArgumentParser()
-sub = p.add_subparsers(dest="cmd", required=True)
-i = sub.add_parser("init")
-i.add_argument("--contract-b64", default="")
-i.add_argument("--agents-b64", default="")
-i.set_defaults(fn=cmd_init)
-po = sub.add_parser("post")
-po.add_argument("--agent", default="agent")
-po.add_argument("--type", default="progress")
-po.add_argument("--text-b64", default="")
-po.add_argument("--files-b64", default="")
-po.set_defaults(fn=cmd_post)
-r = sub.add_parser("read")
-r.add_argument("--since", type=int, default=0)
-r.add_argument("--limit", type=int, default=50)
-r.add_argument("--include-contract", action="store_true")
-r.set_defaults(fn=cmd_read)
-c = sub.add_parser("contract-set")
-c.add_argument("--text-b64", default="")
-c.set_defaults(fn=cmd_contract_set)
-args = p.parse_args()
-args.fn(args)
-'''
-
-# (owner, chat_id) -> {"run_id","dir","user","session"}
-_BOARD_RUNS: dict = {}
-
-
-def _board_key(owner: str, chat_id: str) -> tuple:
-    return (owner or "", chat_id or "")
-
-
-def _b64(text) -> str:
-    return base64.b64encode(str(text or "").encode("utf-8")).decode("ascii")
-
-
-def _default_contract(run_id: str, goal: str, agents: list) -> str:
-    lines = [
-        f"# Shared contract — run {run_id}",
-        "",
-        "## Goal",
-        (goal or "(no user goal captured)").strip()[:4000],
-        "",
-        "## Agents and tasks",
-    ]
-    for a in agents[:24]:
-        lines.append(f"- **{a.get('name') or 'agent'}**: {a.get('task') or ''}"[:1200])
-    lines += [
-        "",
-        "## File ownership / interfaces",
-        "(Agree on the shared board. Each agent posts a plan with owned paths and",
-        "interface assumptions before editing; the orchestrator resolves conflicts.)",
-        "",
-        "## Acceptance criteria",
-        "- The delegated tasks above are completed and reported.",
-        "- The orchestrator integrates the results and produces the final output.",
-        "",
-        "## Coordination rules",
-        "- Read this contract and the board before starting.",
-        "- Post a `plan` (scope, owned files, interfaces) via `board_post` first.",
-        "- Post `progress`, `blocked`, `proposal`, and `done` events as you work.",
-        "- Do not edit files outside your agreed scope. Propose contract changes",
-        "  on the board; only the orchestrator applies them.",
-    ]
-    return "\n".join(lines) + "\n"
-
-
-async def _board_exec(user: str, session: str, board_dir: str, argv: list,
-                      timeout: int = 30) -> str:
-    import shlex
-    cmd = ("python3 " + shlex.quote(str(board_dir) + "/board.py") + " "
-           + " ".join(shlex.quote(str(a)) for a in argv))
-    out = await run_in_threadpool(
-        terminal.exec_command, user, cmd, "", session, timeout)
-    return terminal._output_data(out) or ""
-
-
-async def _ensure_board_run(owner: str, chat_id: str, user: str, session: str,
-                            goal: str, agents: list) -> dict:
-    key = _board_key(owner, chat_id)
-    run = _BOARD_RUNS.get(key)
-    if run:
-        return run
-    import shlex
-    run_id = uuid.uuid4().hex[:10]
-    base = f"runs/{run_id}"
-    contract = _default_contract(run_id, goal, agents)
-    script = _b64(_BOARD_SCRIPT)
-    cmd = ("mkdir -p " + shlex.quote(base)
-           + " && printf %s " + shlex.quote(script)
-           + " | base64 -d > " + shlex.quote(base + "/board.py")
-           + " && python3 " + shlex.quote(base + "/board.py")
-           + " init --contract-b64 " + shlex.quote(_b64(contract))
-           + " --agents-b64 " + shlex.quote(_b64(json.dumps(agents))))
-    await run_in_threadpool(terminal.exec_command, user, cmd, "", session, 30)
-    run = {"run_id": run_id, "dir": base, "user": user,
-           "session": session, "contract": contract}
-    _BOARD_RUNS[key] = run
-    return run
-
-
 def _board_get(owner: str, chat_id: str) -> dict | None:
     return _BOARD_RUNS.get(_board_key(owner, chat_id))
-
-
-async def _handle_board_tool(tool: str, args: dict, owner: str, chat_id: str,
-                             user: str, session: str,
-                             board_dir: str = "",
-                             agent_name: str = "orchestrator") -> str:
-    """Legacy board_post/read/contract_set, now backed by the Kanban store."""
-    import assistant_board
-    try:
-        board = str(args.get("board_id") or chat_id or "") or \
-            assistant_board.current_board(owner or "")
-        if tool == "board_post":
-            typ = str(args.get("type") or "progress").strip().lower()[:24]
-            text = str(args.get("text") or "")
-            files = args.get("files") or []
-            if not isinstance(files, list):
-                files = [files]
-            out = assistant_board.add_note(
-                owner or "", board, agent_name or "agent",
-                typ, text, files)
-            return f"Posted to board (seq {out.get('seq')})."
-        if tool == "board_read":
-            try:
-                since = max(0, int(args.get("since") or 0))
-            except Exception:
-                since = 0
-            try:
-                limit = int(args.get("limit") or 50)
-            except Exception:
-                limit = 50
-            limit = max(1, min(limit, 200))
-            lines = []
-            if args.get("include_contract"):
-                contract = assistant_board.get_contract(owner or "", board)
-                if contract.get("text"):
-                    lines.append("CONTRACT:\n" + str(contract["text"])[:12000])
-            for ev in assistant_board.list_activity(
-                    owner or "", board, since, limit):
-                d = ev.get("details") or {}
-                text = str(d.get("text") or d.get("summary")
-                           or d.get("title") or d.get("status") or "")
-                actor = (ev.get("actor_id") or ev.get("agent_id")
-                         or ev.get("actor_type") or "system")
-                typ = d.get("type") or ev.get("action") or ""
-                cid = ev.get("card_id") or ""
-                line = f"[{ev.get('seq')}] {actor} ({typ}): {text}"
-                if cid:
-                    line += f"  [card {str(cid)[:8]}]"
-                lines.append(line)
-            return "\n".join(lines)[:14000] or "Board is empty."
-        if tool == "contract_set":
-            text = str(args.get("text") or "").strip()
-            if not text:
-                return "[error] missing contract text"
-            out = assistant_board.set_contract(owner or "", board, text)
-            return f"Contract updated (version {out.get('version')})."
-    except Exception as e:  # noqa: BLE001
-        return f"[error] {e}"
-    return f"[error] unknown board tool: {tool}"
-
 
 
 async def _software_team_start(owner: str, board: str, goal: str,
@@ -6436,28 +4338,6 @@ async def _software_team_start(owner: str, board: str, goal: str,
     if note:
         lines.append(note)
     return "\n".join(lines)
-
-
-def _cancel_card_agents(owner: str, card: dict) -> None:
-    """Stop every worker attached to a card that reached a terminal state."""
-    aid = str(card.get("assignee_agent_id") or "")
-    if aid:
-        try:
-            assistant_agents.cancel(aid)
-        except Exception:
-            pass
-    cid = str(card.get("id") or "")
-    if not cid:
-        return
-    for a in list(assistant_agents.list_for(owner)):
-        if str(a.get("board_card_id") or "") == cid:
-            try:
-                assistant_agents.cancel(a["id"])
-            except Exception:
-                pass
-
-
-_ASKED_BLOCKED: set = set()
 
 
 async def _recover_stale_reviews(owner: str, chat_id: str = "",
@@ -6680,140 +4560,6 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
     return f"[error] unknown kanban tool: {tool}"
 
 
-_BOARD_POST_TOOL = {    "type": "function",
-    "function": {
-        "name": "board_post",
-        "description": (
-            "Post an event to the shared run board so other agents and the "
-            "orchestrator can see it. Types: plan, progress, proposal, "
-            "question, decision, handoff, blocked, done. Post a plan (scope, "
-            "owned files, interfaces) before editing, then progress/done."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "type": {"type": "string",
-                         "enum": ["plan", "progress", "proposal", "question",
-                                  "decision", "handoff", "blocked", "done"]},
-                "text": {"type": "string"},
-                "files": {"type": "array", "items": {"type": "string"}},
-            },
-            "required": ["type", "text"],
-        },
-    },
-}
-
-_BOARD_READ_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "board_read",
-        "description": (
-            "Read the shared run board (and optionally the contract) to see "
-            "other agents' plans, decisions, and progress."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "since": {"type": "integer"},
-                "limit": {"type": "integer"},
-                "include_contract": {"type": "boolean"},
-            },
-        },
-    },
-}
-
-_CONTRACT_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "contract_set",
-        "description": (
-            "Orchestrator only: replace the shared run contract after reading "
-            "agent proposals. Keep goal, ownership, interfaces, acceptance."),
-        "parameters": {
-            "type": "object",
-            "properties": {"text": {"type": "string"}},
-            "required": ["text"],
-        },
-    },
-}
-
-
-_TODOS_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "update_todos",
-        "description": (
-            "Create or replace the task todo list for multi-step work. Break "
-            "the task into 3-8 concrete steps, keep exactly one in_progress, "
-            "and update statuses as you go. Call it again after EVERY completed "
-            "step, before starting the next: mark the finished step completed "
-            "and the next one in_progress. Never batch several steps into one "
-            "update. Use it for big tasks; skip it for one-step requests. This "
-            "is the only way to maintain the visible todo list."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "todos": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "content": {"type": "string"},
-                            "status": {"type": "string",
-                                       "enum": ["pending", "in_progress",
-                                                "completed", "cancelled"]},
-                            "priority": {"type": "string",
-                                         "enum": ["high", "medium", "low"]},
-                        },
-                        "required": ["content", "status"],
-                    },
-                },
-                "explanation": {"type": "string"},
-            },
-            "required": ["todos"],
-        },
-    },
-}
-
-_TODO_STATUSES = ("pending", "in_progress", "completed", "cancelled")
-
-
-def _normalize_todos(args: dict) -> list:
-    out = []
-    raw = args.get("todos")
-    if not isinstance(raw, list):
-        return out
-    for t in raw[:50]:
-        if not isinstance(t, dict):
-            continue
-        content = str(t.get("content") or "").strip()
-        if not content:
-            continue
-        status = str(t.get("status") or "pending").strip().lower()
-        if status not in _TODO_STATUSES:
-            status = "pending"
-        priority = str(t.get("priority") or "").strip().lower()
-        item = {"content": content[:500], "status": status}
-        if priority in ("high", "medium", "low"):
-            item["priority"] = priority
-        out.append(item)
-    return out
-
-
-def _todo_summary(todos: list) -> str:
-    if not todos:
-        return "Todo list cleared."
-    done = sum(1 for t in todos if t["status"] == "completed")
-    lines = [f"Todo list updated ({done}/{len(todos)} completed):"]
-    for t in todos:
-        lines.append(f"- [{t['status']}] {t['content']}")
-    nxt = next((t for t in todos if t["status"] == "in_progress"), None)
-    if nxt:
-        lines.append("Next: " + str(nxt["content"]))
-    elif all(t["status"] in ("completed", "cancelled") for t in todos):
-        lines.append("All steps are complete.")
-    lines.append("Update this list again before starting the next step.")
-    return "\n".join(lines)[:4000]
-
-
 @_store_locked
 def _set_master_todos(owner: str, key: str, chat_id: str, todos: list) -> list:
     """Merge an update into the chat's todo list instead of replacing it.
@@ -6882,366 +4628,6 @@ def _load_master_todos(owner: str, key: str, chat_id: str) -> list:
     return []
 
 
-_SKILL_WRITE_TOOLS = [
-    ("skill_create",
-     "Create a private Agent Skill for this user. Use the existing Farm Skills store. Requires user approval.",
-     {"name": {"type": "string"},
-      "description": {"type": "string"},
-      "body": {"type": "string"},
-      "license": {"type": "string"}}),
-    ("skill_update",
-     "Update an existing Agent Skill owned by this user. Requires user approval.",
-     {"slug": {"type": "string"}, "content": {"type": "string"}}),
-    ("skill_delete",
-     "Delete an Agent Skill owned by this user. Requires explicit user approval.",
-     {"slug": {"type": "string"}}),
-    ("skill_import",
-     "Import existing skill files/folders from the desktop workspace without rewriting them. Requires user approval. If import reports errors, relay them; do not recreate the skill with skill_create unless the user explicitly asks.",
-     {"path": {"type": "string",
-               "description": "Desktop workspace path to a skill folder or a folder containing skill folders"}}),
-]
-
-
-_AGENT_WRITE_TOOLS = [
-    ("agent_create",
-     "Create a private custom sub-agent for this user. The agent is gated to the creating access key; built-in team agents stay read-only. No catalog. Requires user approval.",
-     {"name": {"type": "string"},
-      "description": {"type": "string"},
-      "body": {"type": "string",
-               "description": "Full role prompt (responsibilities, rules, output format)"},
-      "model": {"type": "string",
-                "description": "Optional model id; omit/inherit = current chat model"},
-      "edit": {"type": "string", "enum": ["allow", "deny", "ask"],
-               "description": "Whether the agent may edit files"},
-      "terminal": {"type": "string", "enum": ["allow", "deny", "ask"],
-                   "description": "Whether the agent may run terminal commands"}}),
-    ("agent_update",
-     "Update a custom agent owned by this user. Content is the complete Markdown file including frontmatter. Requires user approval.",
-     {"slug": {"type": "string"}, "content": {"type": "string"}}),
-    ("agent_delete",
-     "Delete a custom agent owned by this user. Requires explicit user approval.",
-     {"slug": {"type": "string"}}),
-    ("agent_import",
-     "Import existing agent Markdown file(s) from the desktop workspace without rewriting them. Imports stay private to this key. Requires user approval.",
-     {"path": {"type": "string",
-               "description": "Desktop path to an agent .md file or a folder of agent files"}}),
-]
-
-
-_SPAWN_AGENTS_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "spawn_agents",
-        "description": (
-            "Delegate one or more independent subtasks to background "
-            "sub-agents. Each gets a fresh context and its own tool loop, then "
-            "returns a concise report. Use it for parallelizable work (research, "
-            "several files, separate analyses) and for keeping your own context "
-            "lean. The number you can run at once is capped by the model's "
-            "spare inference slots; extra tasks queue. Sub-agents cannot ask "
-            "the user questions. Call wait_agents when you need their results "
-            "before answering. For scoped work, pass a developer team role in "
-            "`agent` (project-manager, developer, qe, secops, devops, "
-            "docs-site-writer, web-designer, code-reviewer). Use this for 1-2 "
-            "independent subtasks; use the "
-            "`software_team` board pipeline for a multi-stage project. Omit "
-            "`model` to use the role/chat model; if you set one it MUST be an "
-            "existing configured model id — never invent names. If a sub-agent "
-            "fails, read the error, split the work into smaller tasks, and "
-            "retry."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tasks": {
-                    "type": "array",
-                    "description": "Subtasks to run, each with a self-contained task description",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "task": {"type": "string"},
-                            "name": {"type": "string",
-                                     "description": "Short label"},
-                            "agent": {"type": "string",
-                                      "description": ("Optional role id. Developer team roles include "
-                                                      "project-manager, developer, qe, secops, devops, "
-                                                      "docs-site-writer, web-designer, code-reviewer, or a "
-                                                      "custom agent id created with agent_create.")},
-                            "model": {"type": "string",
-                                      "description": "Optional model override"},
-                        },
-                        "required": ["task"],
-                    },
-                },
-                "model": {"type": "string",
-                          "description": "Default model for tasks without one"},
-                "wait": {"type": "boolean",
-                         "description": "Wait for completion before returning"},
-                "board_id": {"type": "string",
-                             "description": "Optional board for mirrored cards; without one the agents run unmirrored"},
-                "track_on_board": {"type": "boolean",
-                         "description": "Mirror each task as a Kanban card and update it on completion (default true; set false to opt out)"},
-                "timeout_seconds": {"type": "integer"},
-            },
-            "required": ["tasks"],
-        },
-    },
-}
-
-_WAIT_AGENTS_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "wait_agents",
-        "description": (
-            "Wait for spawned sub-agents to finish (optionally a specific id "
-            "list; omit to wait for all of yours) and return their reports."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "ids": {"type": "array", "items": {"type": "string"}},
-                "timeout_seconds": {"type": "integer"},
-            },
-        },
-    },
-}
-
-_CANCEL_AGENT_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "cancel_agent",
-        "description": "Cancel a running sub-agent by id.",
-        "parameters": {
-            "type": "object",
-            "properties": {"id": {"type": "string"}},
-            "required": ["id"],
-        },
-    },
-}
-
-_MESSAGE_AGENTS_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "message_agents",
-        "description": (
-            "Send a short coordination message to another agent in the same "
-            "run, or broadcast to all of them. Recipients receive it at their "
-            "next tool round, so use it for hand-offs, shared facts, "
-            "interface/contract changes, and blockers — not for results "
-            "(wait_agents returns those). Keep it terse."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "to": {"type": "string",
-                       "description": "Agent id, or * to broadcast to the run"},
-                "text": {"type": "string"},
-            },
-            "required": ["to", "text"],
-        },
-    },
-}
-
-_READ_AGENT_MESSAGES_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "read_agent_messages",
-        "description": (
-            "Read coordination messages sent to you (or broadcast to your run) "
-            "by other agents since your last check."),
-        "parameters": {"type": "object", "properties": {}},
-    },
-}
-
-
-
-_AUTOMATION_TOOLS = [
-    ("automation_list", "List this user's scheduled tasks and heartbeats.", {}),
-    ("automation_create", "Create a farm automation with the farm scheduler. Use this for every recurring, scheduled, triggered, or notification job. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target. The prompt must define the final deliverable and delivery (concise summary in the notification by default, a file/artifact, or a named connected service); if the user has not specified, ask before creating. Never create an automation whose result would be only process narration.",
-     {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "once", "event"]},
-      "trigger_event": {"type": "string", "description": "chat_created, chat_saved, or chat_deleted"},
-      "cron": {"type": "string", "description": "Cron/interval for cron; ISO date-time for once"},
-      "kind": {"type": "string", "enum": ["task", "heartbeat"]},
-      "target": {"type": "string", "enum": ["sandbox", "companion", "agent"]},
-      "command": {"type": "string"}, "prompt": {"type": "string"}, "model": {"type": "string"},
-      "harness_id": {"type": "string"}, "workspace": {"type": "string"},
-      "offline_policy": {"type": "string", "enum": ["skip", "queue"]},
-      "timeout": {"type": "integer", "description": "sandbox/companion command timeout only; omit for agent automations"},
-      "max_tokens": {"type": "integer"}, "enabled": {"type": "boolean"},
-      "deliver": {"type": "string", "enum": ["inbox", "chat", "ask"],
-                  "description": "Where the result goes: inbox (default), chat (post into chat_id), or ask (show an ask_user question)."},
-      "chat_id": {"type": "string", "description": "Target chat for deliver=chat; omit to use the current chat."},
-      "ask_options": {"type": "array", "items": {"type": "string"}}}),
-    ("automation_run", "Run an automation immediately.", {"id": {"type": "string"}}),
-    ("automation_toggle", "Pause or resume an automation.", {"id": {"type": "string"}}),
-    ("automation_delete", "Delete an automation.", {"id": {"type": "string"}}),
-]
-
-_DECISION_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "ask_decision",
-        "description": (
-            "Ask the user's configured TypeSafe decision model for a cheap "
-            "first-pass classification, sort, rank, or route. Use it when a "
-            "decision reduces to 2-8 concrete options, especially before "
-            "heavier automation/agent reasoning. You construct the Laya "
-            "request yourself from the available context: state, question, "
-            "and options. Never ask the user to format it. Returns "
-            "probabilities and a confidence score. If confidence is below "
-            "0.5, the options are ambiguous, or the call fails, ignore the "
-            "result and fall back to your own reasoning with the active "
-            "chat/automation model."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "state": {"type": "string",
-                          "description": "Concise facts and constraints for the decision."},
-                "question": {"type": "string",
-                             "description": "The exact decision or routing question."},
-                "options": {"type": "array", "items": {"type": "string"},
-                            "minItems": 2, "maxItems": 8,
-                            "description": "Concrete candidate choices."},
-            },
-            "required": ["state", "question", "options"],
-        },
-    },
-}
-
-
-_ASK_USER_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "ask_user",
-        "description": (
-            "Ask the user a clarifying question and wait for their answer "
-            "before continuing. Use whenever you are unsure how to proceed: "
-            "an unclear goal, missing requirement, ambiguous approach, "
-            "unknown scope/constraints, or a choice that changes what you "
-            "build. You may ask one or several questions in a single call: "
-            "use the `questions` array to batch independent details (for "
-            "example design style + target areas) so the user answers them in "
-            "one form. Give 2-6 plausible options per question and allow a "
-            "free-text answer. Before starting non-trivial work, if your "
-            "confidence that you understand the user's intent is below 0.5, "
-            "ask here before proceeding; at 0.5 or higher, proceed. This is "
-            "the only channel for questions to the user: never ask questions "
-            "in the reply text. Skip it only for trivial/casual requests with "
-            "obvious intent."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string",
-                          "description": "Optional form title"},
-                "questions": {
-                    "type": "array",
-                    "description": (
-                        "One or more questions to ask in a single form. Use "
-                        "several when you need multiple details (e.g. design "
-                        "style + which areas). The user answers each."),
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "question": {"type": "string"},
-                            "header": {"type": "string",
-                                       "description": "Short label (<= 30 chars)"},
-                            "options": {
-                                "type": "array",
-                                "description": "2-6 short concrete choices; never omit options",
-                                "minItems": 2,
-                                "maxItems": 6,
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "label": {"type": "string"},
-                                        "description": {"type": "string"},
-                                    },
-                                    "required": ["label"],
-                                },
-                            },
-                            "allow_custom": {"type": "boolean",
-                                              "description": "Always true; free-text is always shown"},
-                            "multi_select": {"type": "boolean"},
-                        },
-                        "required": ["question"],
-                    },
-                },
-                "question": {"type": "string",
-                             "description": "Single question (legacy shorthand)"},
-                "header": {"type": "string"},
-                "options": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "label": {"type": "string"},
-                            "description": {"type": "string"},
-                        },
-                        "required": ["label"],
-                    },
-                },
-                "allow_custom": {"type": "boolean"},
-                "multi_select": {"type": "boolean"},
-            },
-        },
-    },
-}
-
-# question_id -> {"future": asyncio.Future, "user": str, "created": float}
-_ASK_PENDING: dict = {}
-
-
-def _normalize_ask_options(raw) -> list:
-    opts = []
-    if not isinstance(raw, list):
-        return opts
-    for o in raw[:6]:
-        if isinstance(o, dict):
-            label = str(o.get("label") or o.get("value") or o.get("text")
-                        or "").strip()
-            desc = str(o.get("description") or "").strip()
-        else:
-            label, desc = str(o or "").strip(), ""
-        if label:
-            opts.append({"label": label[:200], "description": desc[:300]})
-    # The user always wants concrete choices, even if the model forgot them.
-    for label in ("Use your best judgment", "Show me the main options"):
-        if len(opts) >= 2:
-            break
-        if all(o["label"] != label for o in opts):
-            opts.append({"label": label, "description": ""})
-    return opts
-
-
-def _normalize_ask_question(o) -> dict | None:
-    if not isinstance(o, dict):
-        return None
-    question = str(o.get("question") or o.get("prompt") or "").strip()
-    if not question:
-        return None
-    return {
-        "header": (str(o.get("header") or "").strip() or "Question")[:60],
-        "question": question[:2000],
-        "options": _normalize_ask_options(o.get("options")),
-        "allow_custom": True,
-        "multi_select": bool(o.get("multi_select", False)),
-    }
-
-
-def _normalize_ask_questions(args: dict) -> list:
-    items = []
-    raw = args.get("questions")
-    if isinstance(raw, list):
-        for o in raw[:8]:
-            nq = _normalize_ask_question(o)
-            if nq:
-                items.append(nq)
-    if not items:
-        nq = _normalize_ask_question(args)
-        if nq:
-            items.append(nq)
-    return items
-
-
-
 def _ask_resolved(qid: str) -> None:
     """Forget a question and tell every open client (GUI, TUI, companion) it is
     done, so a form still showing it elsewhere closes instead of failing on
@@ -7273,30 +4659,6 @@ async def _ask_user(args: dict, user: str, q) -> str:
     finally:
         _ask_resolved(qid)
     return _ask_answer_text(questions, ans)
-
-
-def _ask_answer_text(questions: list, ans) -> str:
-    answers = ans.get("answers") if isinstance(ans, dict) else None
-    if not isinstance(answers, list):
-        # legacy single-answer shape
-        answers = [{"selected": (ans or {}).get("selected") or [],
-                    "custom": (ans or {}).get("custom") or ""}]
-    lines = []
-    for i, qd in enumerate(questions):
-        a = answers[i] if i < len(answers) and isinstance(answers[i], dict) else {}
-        selected = a.get("selected") or []
-        if not isinstance(selected, list):
-            selected = [str(selected)]
-        selected = [str(s).strip() for s in selected if str(s).strip()]
-        custom = str(a.get("custom") or "").strip()
-        bits = []
-        if selected:
-            bits.append("selected: " + ", ".join(selected))
-        if custom:
-            bits.append("own answer: " + custom)
-        lines.append(f"Q{i + 1}: {qd['question']}\nA{i + 1}: "
-                     + ("; ".join(bits) if bits else "(skipped)"))
-    return "\n".join(lines)
 
 
 async def _ask_user_via_events(owner: str, args: dict, user: str) -> str:
@@ -7338,485 +4700,6 @@ async def _ask_raw(args: dict, user: str, q):
         return await fut
     finally:
         _ask_resolved(qid)
-
-
-def _ensure_terminal_sync():
-    try:
-        st = terminal.status()
-        if (st.get("container") or {}).get("running"):
-            return ""
-        res = terminal.install()
-        if not res.get("ok"):
-            return str(res.get("error") or res.get("detail") or "install failed")
-        return ""
-    except Exception as e:
-        return str(e)
-
-
-def _terminal_timeout(args: dict) -> int:
-    """Tool-facing timeout: default 120s, hard cap 600s."""
-    try:
-        value = int((args or {}).get("timeout_seconds") or 120)
-    except (TypeError, ValueError):
-        value = 120
-    return max(5, min(value, 600))
-
-
-def _terminal_text(out: dict) -> str:
-    r = out.get("result") if isinstance(out, dict) else out
-    if isinstance(r, str):
-        return r[:_TOOL_RAW_CAP]
-    if not isinstance(r, dict):
-        return str(r)[:_TOOL_RAW_CAP]
-    lines = []
-    for item in (r.get("output") or []):
-        if isinstance(item, str):
-            lines.append(item)
-        elif isinstance(item, dict):
-            lines.append(str(item.get("data") or item.get("text") or ""))
-    body = "".join(lines)
-    code = r.get("exit_code")
-    status = r.get("status")
-    head = f"[exit {code}]" if code is not None else f"[{status}]"
-    if status in (408, 504):
-        head += " [timeout]"
-    tail = "\n[output truncated]" if r.get("truncated") else ""
-    return (head + "\n" + body + tail)[:_TOOL_RAW_CAP]
-
-
-_BOARD_VERDICT_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "board_verdict",
-        "description": (
-            "Final review verdict for the card you are reviewing. Call this "
-            "exactly once when your review is complete. PASS lands the card; "
-            "FAIL blocks it with your findings so it can be retried. Inspect "
-            "the actual change first (git diff/status or the changed files). "
-            "Be strict: PASS only when the change matches the card and the "
-            "prior reports, with no unaddressed correctness/security issue."),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "verdict": {"type": "string", "enum": ["pass", "fail"]},
-                "text": {"type": "string",
-                         "description": "Findings, evidence, and (for fail) the exact fixes needed"},
-            },
-            "required": ["verdict", "text"],
-        },
-    },
-}
-
-
-_KANBAN_TOOLS = [
-    ({"type": "function", "function": {
-        "name": "board_create",
-        "description": (
-            "Create Kanban board cards for delegated work. The Harness is the "
-            "only actor that creates cards; the user cannot add cards by hand. "
-            "Cards go to the selected board by default. Post an epic and/or "
-            "subtasks here before dispatching. depends_on may reference earlier "
-            "cards in this same call by 0-based index."),
-        "parameters": {"type": "object", "properties": {
-            "board_id": {"type": "string",
-                         "description": "Board id; defaults to the selected board"},
-            "contract": {"type": "string",
-                         "description": "Optional shared contract for this board"},
-            "dispatch": {"type": "boolean",
-                         "description": "Opt in to auto-dispatch ready cards. "
-                                        "Default false: ready cards are created "
-                                        "in backlog and start no workers."},
-            "cards": {"type": "array", "items": {"type": "object", "properties": {
-                "title": {"type": "string"},
-                "body": {"type": "string"},
-                "priority": {"type": "integer", "minimum": 0, "maximum": 3},
-                "model": {"type": "string"},
-                "agent": {"type": "string",
-                          "description": "Optional developer team role id"},
-                "status": {"type": "string", "enum": ["backlog", "ready"]},
-                "depends_on": {"type": "array", "items": {"type": "integer"}},
-                "parent_id": {"type": "string"},
-                "workspace_type": {"type": "string",
-                                   "enum": ["scratch", "dir", "worktree"]},
-                "workspace_path": {"type": "string"},
-                "board_id": {"type": "string"},
-            }, "required": ["title"]}},
-        }, "required": ["cards"]}}}, "board_create"),
-    ({"type": "function", "function": {
-        "name": "board_contract",
-        "description": (
-            "Set or replace the shared Kanban contract for a board. The Harness "
-            "owns the contract; the user cannot edit it by hand."),
-        "parameters": {"type": "object", "properties": {
-            "board_id": {"type": "string",
-                         "description": "Board id; defaults to the selected board"},
-            "text": {"type": "string"}}, "required": ["text"]}}}, "board_contract"),
-    ({"type": "function", "function": {
-        "name": "board_list",
-        "description": ("List kanban cards with id, status, model, assignee and "
-                        "deps for the selected board; pass board_id \"all\" to "
-                        "span every board."),
-        "parameters": {"type": "object", "properties": {
-            "board_id": {"type": "string"}}}}}, "board_list"),
-    ({"type": "function", "function": {
-        "name": "board_list_boards",
-        "description": ("List the owner's Kanban boards (id, name, card count, "
-                        "current). Use before board work to pick a suitable "
-                        "board or decide that a new one is needed."),
-        "parameters": {"type": "object", "properties": {}}}}, "board_list_boards"),
-    ({"type": "function", "function": {
-        "name": "board_new",
-        "description": ("Create a new Kanban board and select it by default. "
-                        "Use when no existing board is suitable; cards remain "
-                        "agent-authored. New boards start with Auto On."),
-        "parameters": {"type": "object", "properties": {
-            "name": {"type": "string",
-                     "description": "Short board name, e.g. project or area"},
-            "select": {"type": "boolean",
-                       "description": "Select the new board (default true)"}},
-            "required": ["name"]}}}, "board_new"),
-    ({"type": "function", "function": {
-        "name": "board_update",
-        "description": "Update a card's status/priority/model/title/body.",
-        "parameters": {"type": "object", "properties": {
-            "id": {"type": "string"}, "status": {"type": "string"},
-            "priority": {"type": "integer"}, "model": {"type": "string"},
-            "agent": {"type": "string"},
-            "workspace_type": {"type": "string",
-                               "enum": ["scratch", "dir", "worktree"]},
-            "workspace_path": {"type": "string"},
-            "title": {"type": "string"}, "body": {"type": "string"}},
-            "required": ["id"]}}}, "board_update"),
-    ({"type": "function", "function": {
-        "name": "board_dispatch",
-        "description": "Dispatch a ready card to a sub-agent (honours spare slots).",
-        "parameters": {"type": "object", "properties": {
-            "id": {"type": "string"}, "model": {"type": "string"}},
-            "required": ["id"]}}}, "board_dispatch"),
-    ({"type": "function", "function": {
-        "name": "board_decompose",
-        "description": "Split an oversized or failing card into smaller subtasks.",
-        "parameters": {"type": "object", "properties": {
-            "id": {"type": "string"}, "mode": {"type": "string", "enum": ["parallel", "sequential"]}},
-            "required": ["id"]}}}, "board_decompose"),
-    ({"type": "function", "function": {
-        "name": "board_retry", "description": "Requeue a blocked/failed card.",
-        "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}}, "board_retry"),
-    ({"type": "function", "function": {
-        "name": "board_land", "description": "Approve a card in review and mark it done.",
-        "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}}, "board_land"),
-]
-
-_SOFTWARE_TEAM_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "software_team",
-        "description": (
-            "Developer-only: start a staged software project on the selected "
-            "Kanban board. Creates project-manager plan, developer "
-            "implementation, qe verification, secops review, and "
-            "project-manager acceptance cards (each depends on the previous), "
-            "then starts the plan stage. Use for real feature/bug projects; "
-            "not for quick questions."),
-        "parameters": {"type": "object", "properties": {
-            "goal": {"type": "string",
-                     "description": "What to build/fix, including constraints"},
-            "board_id": {"type": "string",
-                         "description": "Board id; defaults to the selected board"},
-            "auto": {"type": "boolean",
-                     "description": "Enable the board auto-dispatcher so later stages continue (default true)"},
-        }, "required": ["goal"]},
-    },
-}
-_CHIEF_TOOLS = [
-    ({"type": "function", "function": {
-        "name": "chief_status",
-        "description": (
-            "Show the Chief of Staff operating picture: board health across "
-            "projects, blocked/failed/stalled cards, running agents, memory "
-            "health, and standing orders. Deterministic; no model call."),
-        "parameters": {"type": "object", "properties": {}}}}, "chief_status"),
-    ({"type": "function", "function": {
-        "name": "chief_directive",
-        "description": (
-            "Record a standing directive or decision for the Chief of Staff. "
-            "Kept in the private operating picture and steering guidance; it "
-            "is not shared with workers."),
-        "parameters": {"type": "object", "properties": {
-            "text": {"type": "string"},
-            "title": {"type": "string"}}, "required": ["text"]}}},
-     "chief_directive"),
-    ({"type": "function", "function": {
-        "name": "chief_ask",
-        "description": (
-            "Queue an async decision for the principal. It appears in the "
-            "Chief panel and notification inbox. If it expires unanswered and "
-            "a default was given, the default is applied."),
-        "parameters": {"type": "object", "properties": {
-            "question": {"type": "string"},
-            "options": {"type": "array", "items": {"type": "string"}},
-            "default": {"type": "string"},
-            "ttl": {"type": "number",
-                    "description": "Seconds until expiry (default 86400)"}},
-            "required": ["question"]}}}, "chief_ask"),
-    ({"type": "function", "function": {
-        "name": "chief_decisions",
-        "description": "List pending async decisions for the Chief.",
-        "parameters": {"type": "object", "properties": {}}}},
-     "chief_decisions"),
-]
-
-_LEARNING_TOOLS = [
-    ({"type": "function", "function": {
-        "name": "learning_propose",
-        "description": (
-            "Derive candidate skills from successful board episodes. "
-            "Candidates are staged, not installed."),
-        "parameters": {"type": "object", "properties": {}}}},
-     "learning_propose"),
-    ({"type": "function", "function": {
-        "name": "learning_list",
-        "description": "List pending learned-skill candidates.",
-        "parameters": {"type": "object", "properties": {}}}},
-     "learning_list"),
-    ({"type": "function", "function": {
-        "name": "learning_promote",
-        "description": (
-            "Promote a learned-skill candidate after the structural gate. "
-            "Installs it into the caller's skills."),
-        "parameters": {"type": "object", "properties": {
-            "id": {"type": "string"},
-            "model_eval": {"type": "boolean",
-                           "description": "Use the model-scored gate when a model is available"}},
-            "required": ["id"]}}},
-     "learning_promote"),
-]
-
-_BRAIN_TOOLS = [
-    ({"type": "function", "function": {
-        "name": "brain_sync",
-        "description": (
-            "Rebuild the derived Qdrant index from the file memory (needs an "
-            "embedding model and a running Qdrant)."),
-        "parameters": {"type": "object", "properties": {
-            "collection": {"type": "string"}, "model": {"type": "string"},
-            "limit": {"type": "integer"}}}}}, "brain_sync"),
-    ({"type": "function", "function": {
-        "name": "brain_import",
-        "description": (
-            "Import a legacy Qdrant collection's text into the file memory."),
-        "parameters": {"type": "object", "properties": {
-            "collection": {"type": "string"}, "model": {"type": "string"},
-            "limit": {"type": "integer"}}, "required": ["collection"]}}},
-     "brain_import"),
-    ({"type": "function", "function": {
-        "name": "brain_extract",
-        "description": ("Run the background fact extractor now: turns recent "
-                        "episodes into structured facts for the temporal "
-                        "graph. Needs a chat model; budget-gated."),
-        "parameters": {"type": "object", "properties": {
-            "limit": {"type": "integer"}}}}}, "brain_extract"),
-    ({"type": "function", "function": {
-        "name": "brain_budget",
-        "description": ("Set the daily token budget for the swarm (0 = "
-                        "unlimited). Pass model to set a per-model cap."),
-        "parameters": {"type": "object", "properties": {
-            "limit": {"type": "integer"},
-            "model": {"type": "string"}}, "required": ["limit"]}}},
-     "brain_budget"),
-]
-
-
-_DOCS_LIST_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "docs_list",
-        "description": ("List this app's documentation. Use only for questions "
-                        "about Llama RPC Farm itself: its pages, setup, config, "
-                        "API, Harness, addons, or how to change this farm. Do "
-                        "not use for upstream projects, model releases, general "
-                        "programming, library docs, or news."),
-        "parameters": {"type": "object", "properties": {}},
-    },
-}
-_DOCS_SEARCH_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "docs_search",
-        "description": ("Search this app's documentation by keyword. Use only "
-                        "for questions about Llama RPC Farm itself. Returns "
-                        "matching slugs, lines, and snippets; call docs_read for "
-                        "the full doc. Do NOT use for upstream llama.cpp, model "
-                        "releases, general programming, library docs, or web "
-                        "research; use web search/fetch or the relevant MCP "
-                        "docs server for those."),
-        "parameters": {"type": "object", "properties": {
-            "q": {"type": "string"},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 20}},
-            "required": ["q"]},
-    },
-}
-_DOCS_READ_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "docs_read",
-        "description": ("Read a page of this app's documentation by slug, "
-                        "optionally one section heading. Use only for Llama RPC "
-                        "Farm itself; use docs_list/docs_search first if you do "
-                        "not know the slug. Do not use for upstream projects, "
-                        "model releases, or general programming."),
-        "parameters": {"type": "object", "properties": {
-            "slug": {"type": "string"},
-            "section": {"type": "string"}},
-            "required": ["slug"]},
-    },
-}
-
-
-_PARALLEL_SAFE_TOOLS = {
-    "read", "list_dir", "glob", "grep", "read_tool_output", "explain",
-    "lsp_symbols", "lsp_workspace_symbols", "lsp_definition",
-    "lsp_references", "lsp_hover", "lsp_diagnostics",
-    "git_status", "git_diff", "git_branch_list",
-    "vcs_status", "vcs_diff", "vcs_branch_list",
-    "worktree_list", "list_snapshots", "project_context",
-    "code_outline", "code_symbols", "code_references",
-    "docs_list", "docs_read", "docs_search", "search_memory",
-    "machine_list", "search_sessions", "skill_list",
-    "mcp_list_resources", "mcp_read_resource", "mcp_list_prompts",
-    "mcp_get_prompt", "mcp_server_instructions",
-}
-_SPILL_AT = 8000
-# Safety ceiling for a tool's raw result. Big results are not cut to fit the
-# context here: _spill_show stores the whole text and shows the model its head
-# and tail plus an id for read_tool_output. (A 12 KB cut before the spill used
-# to throw the rest away, so the "full output" was never full.)
-_TOOL_RAW_CAP = 2_000_000
-# read_tool_output slices are returned as asked (never spilled again), so
-# bound one slice to keep the context sane.
-_SPILL_SLICE_MAX = 60000
-_SPILL_HEAD = 3000
-_SPILL_TAIL = 2000
-
-
-def _parallel_tools_ok(model, settings) -> bool:
-    mode = str((settings or {}).get("parallel_tools") or "auto").strip().lower()
-    if mode in ("off", "false", "0", "no"):
-        return False
-    if mode in ("on", "true", "1", "yes"):
-        return True
-    return str(model or "").startswith(("prov:", "ollama:"))
-
-
-def _prompt_cache_mode(settings) -> str:
-    mode = str((settings or {}).get("prompt_cache") or "auto").strip().lower()
-    return mode if mode in ("auto", "on", "off") else "auto"
-
-
-def _openai_host(base: str) -> bool:
-    try:
-        from urllib.parse import urlparse
-        host = (urlparse(str(base or "")).hostname or "").lower()
-        return host == "openai.com" or host.endswith(".openai.com")
-    except Exception:
-        return False
-
-
-def _strict_tools_enabled(settings) -> bool:
-    return _setting_bool((settings or {}).get("strict_tools"))
-
-
-def _strict_tools(tools) -> list:
-    """Mark only strictly-compatible OpenAI tool schemas as strict.
-
-    OpenAI strict mode requires every property to be required plus
-    additionalProperties:false. Tools with optional args are left untouched
-    so we never force optional parameters to be present.
-    """
-    out = []
-    for t in (tools or []):
-        if not isinstance(t, dict):
-            out.append(t)
-            continue
-        fn = t.get("function") or {}
-        params = fn.get("parameters")
-        ok = False
-        if isinstance(params, dict) and params.get("type") == "object":
-            props = params.get("properties") or {}
-            req = params.get("required") or []
-            if isinstance(props, dict) and set(req) == set(props.keys()):
-                p2 = dict(params)
-                p2["additionalProperties"] = False
-                fn2 = dict(fn)
-                fn2["parameters"] = p2
-                fn2["strict"] = True
-                t2 = dict(t)
-                t2["function"] = fn2
-                out.append(t2)
-                ok = True
-        if not ok:
-            out.append(t)
-    return out
-
-
-def _safe_part(v) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "-", str(v or ""))[:80] or "x"
-
-
-def _spill_tool_output(owner, chat_id, name, text) -> dict:
-    text = str(text or "")
-    try:
-        d = os.path.join(runtime_paths.data_dir(), "config", "assistant",
-                         "tool-outputs", _safe_part(owner))
-        os.makedirs(d, exist_ok=True)
-        sid = uuid.uuid4().hex
-        with open(os.path.join(d, sid + ".log"), "w", encoding="utf-8") as f:
-            f.write(f"# {name} output\n# chat: {chat_id}\n# chars: {len(text)}\n\n")
-            f.write(text)
-        return {"id": sid, "chars": len(text)}
-    except Exception:  # noqa: BLE001
-        return {}
-
-
-def _spill_show(owner, chat_id, name, text):
-    text = str(text or "")
-    # A read_tool_output slice is already bounded (_SPILL_SLICE_MAX):
-    # spilling it again would hide all but its head and tail.
-    if len(text) <= _SPILL_AT or name == "read_tool_output":
-        return text, {}
-    meta = _spill_tool_output(owner, chat_id, name, text)
-    if not meta:
-        return text[:12000], {}
-    cut = len(text) - _SPILL_HEAD - _SPILL_TAIL
-    shown = (text[:_SPILL_HEAD]
-             + f"\n… [{cut} chars omitted; full output id={meta['id']} "
-               f"({meta['chars']} chars). Call read_tool_output with this id "
-               "to page through it.] …\n"
-             + text[-_SPILL_TAIL:])
-    return shown, meta
-
-
-def _read_spill(owner, args) -> str:
-    sid = re.sub(r"[^a-f0-9]", "", str(args.get("id") or ""))[:64]
-    if not sid:
-        return "[error] read_tool_output requires an id"
-    path = os.path.join(runtime_paths.data_dir(), "config", "assistant",
-                        "tool-outputs", _safe_part(owner), sid + ".log")
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            text = f.read()
-    except OSError:
-        return "[error] tool output not found or expired"
-    try:
-        off = max(0, int(args.get("offset") or 0))
-        lim = max(1, min(_SPILL_SLICE_MAX, int(args.get("limit") or 20000)))
-    except (TypeError, ValueError):
-        off, lim = 0, 20000
-    chunk = text[off:off + lim]
-    if off + len(chunk) < len(text):
-        chunk += (f"\n…[{len(text) - off - len(chunk)} more chars; "
-                  f"offset={off + len(chunk)}]")
-    return chunk
 
 
 def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
@@ -8302,85 +5185,6 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             "required": ["id"]}}})
     dispatch["read_tool_output"] = {"kind": "spill"}
     return tools, dispatch
-
-
-def _mcp_result_text(result) -> str:
-    if result is None:
-        return "[no result]"
-    content = getattr(result, "content", None)
-    if content is None and isinstance(result, dict):
-        content = result.get("content")
-    if content is None:
-        try:
-            return json.dumps(result, default=str)[:_TOOL_RAW_CAP]
-        except Exception:
-            return str(result)[:_TOOL_RAW_CAP]
-    parts = []
-    for item in content:
-        if isinstance(item, dict):
-            text = item.get("text")
-        else:
-            text = getattr(item, "text", None)
-        if text:
-            parts.append(str(text))
-        else:
-            try:
-                parts.append(json.dumps(item, default=str))
-            except Exception:
-                parts.append(str(item))
-    return "\n".join(parts)[:_TOOL_RAW_CAP]
-
-
-async def _desktop_zip_tree(owner: str, path: str) -> bytes:
-    if not companion_harness.connected(owner):
-        raise ValueError("desktop harness is not connected")
-    start = str(path or "").strip()
-    if not start:
-        raise ValueError("path is required")
-    stack, files, dirs = [start], [], 0
-    while stack and len(files) < 500 and dirs < 200:
-        cur = stack.pop()
-        dirs += 1
-        res = await companion_harness.enqueue_job(
-            owner, {"kind": "fs", "op": "list_dir",
-                    "args": {"path": cur, "limit": 5000}}, 60)
-        if not res.get("ok"):
-            raise ValueError(str(res.get("error") or "desktop list failed"))
-        data = res.get("data") or {}
-        for e in (data.get("entries") or []):
-            p = str(e.get("path") or "")
-            if not p:
-                continue
-            low = p.replace("\\", "/")
-            if any(seg in low.split("/") for seg in
-                   (".git", ".hg", ".svn", "node_modules", "__pycache__")):
-                continue
-            if e.get("type") == "dir":
-                stack.append(p)
-            elif e.get("type") == "file":
-                files.append(p)
-    if not files:
-        raise ValueError("no files found at that path")
-    import zipfile
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for i in range(0, len(files), 200):
-            batch = files[i:i + 200]
-            res = await companion_harness.enqueue_job(
-                owner, {"kind": "fs", "op": "read_many",
-                        "args": {"paths": batch}}, 120)
-            if not res.get("ok"):
-                raise ValueError(str(res.get("error") or "desktop read failed"))
-            for f in ((res.get("data") or {}).get("files") or []):
-                fp = str(f.get("path") or "")
-                if not fp:
-                    continue
-                try:
-                    raw = base64.b64decode(str(f.get("data") or ""))
-                except Exception:
-                    continue
-                zf.writestr(fp.replace("\\", "/"), raw)
-    return buf.getvalue()
 
 
 async def _execute_dispatch_tool(name, args, spec, *, request, owner,
@@ -9139,90 +5943,6 @@ async def _execute_tool_text(name, args, spec, user, session,
     return f"[error] unknown tool: {name}"
 
 
-def _is_model_retryable(msg: str) -> bool:
-    return model_retry.is_retryable(msg)
-
-
-def _invalid_tool_args_nudge(name: str, err: str) -> str:
-    return ("[retry] `" + name + "` was not executed because its arguments were "
-            "not valid JSON (" + str(err)[:300] + "). Call `" + name + "` again "
-            "with one compact, valid JSON object and no code fences or trailing "
-            "text. Keep every string short and single-line.")
-
-
-def _tool_args_retryable(name: str, result: str) -> bool:
-    msg = str(result or "").lower()
-    if not msg.startswith("[error]"):
-        return False
-    if name == "automation_create":
-        # Environment/permission failures will not be fixed by reformatting.
-        return not any(x in msg for x in (
-            "connect a companion", "offline", "permission", "not found",
-            "unauthorized", "no chat model"))
-    if name in ("run_terminal", "read", "list_dir", "glob", "grep",
-                "write", "edit", "patch"):
-        return any(x in msg for x in (
-            "harness failed", "harness timed out", "timed out",
-            "not connected", "offline", "connection reset", "broken pipe",
-            "did not answer", "queue is full"))
-    return False
-
-
-def _tool_failed(result: str) -> bool:
-    msg = str(result or "").strip()
-    low = msg.lower()
-    if msg.startswith("[error]"):
-        return True
-    if msg.startswith("[exit ") and not msg.startswith("[exit 0]"):
-        return True
-    return "traceback (most recent call last)" in low
-
-
-def _tool_failure_nudge(name: str, result: str) -> str:
-    return ("[retry] `" + name + "` failed: " + str(result or "")[:700] +
-            "\nStop and re-check before retrying: re-read the user's request, "
-            "confirm the selected machine/backend, and double-check the path, "
-            "command, and arguments. Then make a corrected call. Do not repeat "
-            "the identical call; if the same cause persists, switch backend/path "
-            "or use ask_user instead of looping.")
-
-
-def _tool_args_retry_nudge(name: str, result: str) -> str:
-    if name == "automation_create":
-        return ("[retry] `automation_create` was rejected: " +
-                str(result or "")[:700] + "\nCall it again now with a valid "
-                "single JSON object. Include name, trigger_type "
-                "(cron|once|event), kind (task|heartbeat), and target "
-                "(sandbox|companion|agent). For sandbox/companion include a "
-                "command; for agent include prompt and model. Use short "
-                "single-line strings. If required user details are missing, "
-                "use ask_user instead of guessing.")
-    if name in ("run_terminal", "read", "list_dir", "glob", "grep",
-                "write", "edit", "patch"):
-        return ("[retry] `" + name + "` failed transiently: " +
-                str(result or "")[:500] + "\nThe companion may be reconnecting. "
-                "Wait for the harness, then retry this step once. If it is still "
-                "offline, switch backend with machine_select or report the step "
-                "as blocked; do not mark it completed.")
-    return ("[retry] `" + name + "` failed with an argument/format error: " +
-            str(result or "")[:500] + " Fix only the arguments and retry once.")
-
-
-def _model_retry_nudge(msg: str) -> str:
-    m = str(msg).lower()
-    if any(s in m for s in ("parse tool call", "parse_error", "invalid string",
-                            "failed to parse")):
-        return ("[retry] Your previous response was rejected: a tool call's "
-                "arguments were not valid JSON. This is usually caused by "
-                "large multi-line shell commands or heredocs with quotes. "
-                "Retry now with small tool arguments: no big heredocs, write "
-                "files in short chunks or with a compact script, and split "
-                "the task if needed.")
-    return ("[retry] The model call failed transiently. Retry the same step; "
-            "if the task is large, split it into smaller steps and keep tool "
-            "arguments short.")
-
-
 def _resolve_agent_model(requested: str, default: str,
                          owner: str = "") -> tuple:
     """Return (model, warning). Unknown overrides fall back to the chat model
@@ -9252,92 +5972,6 @@ def _resolve_agent_model(requested: str, default: str,
     return str(default or "").strip(), ""
 
 
-def _agent_fallback_result(agent: dict, note: str = "") -> str:
-    """Never finish an agent with an empty report: summarize what it did."""
-    parts = []
-    if note:
-        parts.append(note)
-    todos = [t for t in (agent.get("todos") or []) if isinstance(t, dict)]
-    if todos:
-        parts.append("Todo status:\n" + "\n".join(
-            f"- [{t.get('status') or 'pending'}] {t.get('content') or ''}"
-            for t in todos[-10:]))
-    results = [s for s in (agent.get("steps") or [])
-               if isinstance(s, dict) and s.get("kind") == "tool_result"]
-    if results:
-        last = results[-1]
-        parts.append(f"Last tool output ({last.get('name') or 'tool'}):\n"
-                     + str(last.get("text") or "")[:1800])
-    if not parts:
-        parts.append("Task completed, but the agent returned no final text.")
-    return "\n\n".join(parts)
-
-
-def _agent_report(a: dict) -> str:
-    st = a.get("status")
-    head = f"[{a.get('id')}] {a.get('name')} ({a.get('model')}) — {st}"
-    if st == "error":
-        return head + "\nERROR: " + (a.get("error") or "")[:4000]
-    if st != "done":
-        return head + "\n(still running)"
-    parts = [head]
-    for key, label in (("summary", "Summary"),
-                       ("reasoning", "Reasoning"),
-                       ("questions", "Questions"),
-                       ("next_steps", "Next steps")):
-        v = a.get(key)
-        if v:
-            parts.append(label + ":\n" + str(v)[:4000])
-    usage = a.get("usage")
-    if isinstance(usage, dict) and usage:
-        parts.append("Usage: " + ", ".join(
-            f"{k}={v}" for k, v in usage.items()))
-    parts.append("Full report:\n" + ((a.get("result") or "(no result)")[:12000]))
-    return "\n\n".join(parts)
-
-
-def _parse_agent_report(text: str) -> dict:
-    """Extract Summary/Findings/Questions/Next steps from a
-    sub-agent final message so the parent can act on it."""
-    import json as _json
-    t = str(text or "")
-    m = re.search(r"```json\s*(\{.*?\})\s*```", t, re.S)
-    if m:
-        try:
-            d = _json.loads(m.group(1))
-            if isinstance(d, dict):
-                out = {k: d.get(k) for k in (
-                    "summary", "reasoning", "questions", "next_steps"
-                ) if d.get(k)}
-                if out:
-                    return out
-        except Exception:
-            pass
-    def section(*names):
-        for name in names:
-            mm = re.search(
-                r"(?im)^\s*#{1,6}\s*" + name +
-                r"\s*:?\s*\n(.*?)(?=\n\s*#{1,6}\s|\Z)", t, re.S)
-            if mm and mm.group(1).strip():
-                return mm.group(1).strip()[:4000]
-        return ""
-    out = {}
-    for key, names in (("summary", ("summary", "overview")),
-                       ("reasoning", ("reasoning", "why", "analysis")),
-                       ("questions", ("questions", "open questions")),
-                       ("next_steps", ("next steps", "next",
-                                       "follow-up", "follow ups"))):
-        v = section(*names)
-        if v:
-            out[key] = v
-    if not out.get("summary"):
-        first = next((ln.strip() for ln in t.splitlines()
-                      if ln.strip()), "")
-        if first:
-            out["summary"] = first[:1000]
-    return out
-
-
 def _append_chat_message(owner: str, key: str, chat_id: str, msg: dict) -> bool:
     try:
         data = _read_store(owner, key)
@@ -9352,36 +5986,6 @@ def _append_chat_message(owner: str, key: str, chat_id: str, msg: dict) -> bool:
         return True
     except Exception:
         return False
-
-
-_CONTINUE_WINDOW = 3600.0
-_CONTINUE_MAX = 3
-_CONTINUE_HISTORY: dict = {}
-
-
-def _auto_continue_allowed(chat_id: str) -> bool:
-    now = time.time()
-    hist = [x for x in (_CONTINUE_HISTORY.get(chat_id) or [])
-            if now - x < _CONTINUE_WINDOW]
-    _CONTINUE_HISTORY[chat_id] = hist
-    if len(hist) >= _CONTINUE_MAX:
-        return False
-    hist.append(now)
-    return True
-
-
-def _continue_prompt(a: dict) -> str:
-    name = str(a.get("name") or a.get("id") or "sub-agent")
-    parts = [f"[continue] Sub-agent {name} finished."]
-    for key, label in (("summary", "Summary"),
-                       ("questions", "Questions"),
-                       ("next_steps", "Next steps")):
-        v = a.get(key)
-        if v:
-            parts.append(f"{label}: {str(v)[:1500]}")
-    parts.append("Continue the task using these next steps; ask the "
-                 "user only if a question truly blocks progress.")
-    return "\n\n".join(parts)
 
 
 def _post_agent_report_if_needed(agent: dict, ctx: dict | None) -> None:
@@ -9430,66 +6034,6 @@ def _post_agent_report_if_needed(agent: dict, ctx: dict | None) -> None:
                 pass
 
 
-def _board_nudge(agent: dict) -> str:
-    return (
-        "[coordination] You have not posted a plan to the shared run board. "
-        f"Board: {agent.get('board_dir')}. Before editing, call `board_post` "
-        "with type=\"plan\" containing your scope, owned files, and interface "
-        "assumptions. Also call `board_read` with include_contract=true to see "
-        "the contract and other agents' plans.")
-
-
-def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
-    parts = [
-        "You are a sub-agent of the Llama RPC Farm assistant. Work on ONE "
-        "delegated task and return a concise report to the parent agent. You "
-        "never talk to the user and never ask questions. Use only the tools "
-        "provided. Keep the final answer information-dense: findings, code, "
-        "file paths, decisions, and exactly what the parent needs. If you are "
-        "blocked, say precisely what is missing.",
-        "End your final message with these headings (omit any that are "
-        "empty): `## Summary` (1-3 sentences), `## Findings` (evidence, "
-        "paths, decisions), `## Questions` (what the parent must decide or "
-        "ask the user), `## Next steps` (concrete follow-ups so the parent "
-        "can continue).",
-        "Delegated task:\n" + (agent.get("task") or ""),
-        "For multi-step work, create and update your own todo list with "
-        "`update_todos` (3-8 concrete steps for THIS delegated task, one "
-        "in_progress at a time). Do not use a generic project template.",
-        "Resource discipline: prefer targeted tests/checks over the full test "
-        "suite or a full build unless the parent explicitly requires a release "
-        "gate. Prefix heavy commands with `nice -n 10` and a hard `timeout`; do "
-        "not launch background servers, large downloads, stress tests, or "
-        "several heavy jobs at once. Leave CPU/RAM/disk headroom for the Farm "
-        "UI and main chat. If a command runs >5 minutes or fails twice, stop "
-        "and report the blocker instead of retrying forever.",
-    ]
-    if agent.get("board_dir"):
-        parts.append(
-            f"Shared run board: {agent['board_dir']}. Read it first with "
-            "`board_read` include_contract=true, then post a `plan` with "
-            "`board_post` (scope, owned files, interface assumptions) BEFORE "
-            "editing. Post progress/blocked/done. Propose contract changes as "
-            "`proposal`; only the orchestrator applies them. Do not edit files "
-            "outside your agreed scope.")
-    _agent_shell = ("farm" if ctx.get("farm_native") else
-                    "companion" if _native_shell(ctx) == "companion" else "")
-    if _agent_shell or (c.terminal_enabled and ctx.get("terminal_installed")):
-        where = {"farm": "the farm host (native shell, the farm service user)",
-                 "companion": "the user's companion machine (native shell)"}.get(
-                     _agent_shell, "the user's Open Terminal sandbox")
-        parts.append(
-            "You have run_terminal on " + where + ". Use it for real "
-            "execution and install missing tools if needed. Keep tool-call "
-            "arguments small: avoid huge multi-line heredocs (their quotes "
-            "can break JSON); write files in short chunks or with a compact "
-            "script, and split large tasks. Files the parent may need should "
-            "be written under artifacts/; report their paths.")
-    if c.collection and c.embedding_model:
-        parts.append("You may use search_memory for stored context.")
-    return "\n\n".join(parts)
-
-
 def _loop_limits(owner: str, store_key: str) -> tuple[int, int]:
     """Return (max_tool_rounds, max_identical_tool_calls) for a turn.
 
@@ -9536,29 +6080,6 @@ def _handle_board_verdict(agent: dict, args: dict) -> str:
         pass
     return (f"Verdict recorded: {card.get('review_verdict')} — card status "
             f"{card.get('status')}.")
-
-
-
-def _acp_images(images) -> list:
-    """Convert data-URL / raw base64 images to ACP image content blocks."""
-    out = []
-    for im in images or []:
-        s = str(im or "")
-        m = re.match(r"^data:([^;]+);base64,(.+)$", s, re.S)
-        if m:
-            out.append({"mimeType": m.group(1), "data": m.group(2)})
-        elif s and not s.startswith(("http://", "https://")):
-            # Assume raw base64 PNG when a bare payload is supplied.
-            out.append({"mimeType": "image/png", "data": s})
-    return out
-
-
-def _parse_harness_model(model_id: str) -> tuple:
-    """Split ``harness:<backend>[:<model>]`` into (backend, model)."""
-    parts = str(model_id or "").split(":", 2)
-    if len(parts) >= 2 and parts[0] == "harness" and parts[1]:
-        return parts[1], (parts[2] if len(parts) > 2 else "")
-    return "", ""
 
 
 async def _run_harness_agent(agent: dict, ctx: dict, c, fwd: dict,
@@ -10046,41 +6567,6 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
             rounds += 1
 
 
-async def _handle_agent_bus_tool(tool, args, *, owner: str,
-                                 agent: dict | None = None,
-                                 scope: str = "", from_name: str = "") -> str:
-    """Shared agent-to-agent coordination bus (message_agents / read)."""
-    owner = str(owner or "")
-    if agent is not None:
-        scope = assistant_agents.scope_of(agent)
-        from_id = str(agent.get("id") or "")
-        from_name = str(agent.get("name") or from_id)
-    else:
-        from_id = "orchestrator"
-        from_name = from_name or "orchestrator"
-    if tool == "read_agent_messages":
-        try:
-            msgs = (assistant_agents.drain_messages(agent) if agent is not None
-                    else assistant_agents.drain_orchestrator(owner, scope))
-        except Exception as e:  # noqa: BLE001
-            return f"[error] {e}"
-        if not msgs:
-            return "No new messages."
-        return assistant_agents.format_messages(msgs)
-    if tool == "message_agents":
-        to = str(args.get("to") or "*").strip() or "*"
-        text = str(args.get("text") or "")
-        try:
-            m = assistant_agents.send_message(
-                owner, scope, from_id, to, text, from_name=from_name)
-        except ValueError as e:
-            return f"[error] {e}"
-        except Exception as e:  # noqa: BLE001
-            return f"[error] {e}"
-        return f"Message sent to {to} (seq {m.get('seq')})."
-    return f"[error] unknown agent bus tool: {tool}"
-
-
 async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                              user, session, companion: bool = False) -> str:
     owner = _owner(request)
@@ -10259,108 +6745,6 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
         assistant_agents.cancel(aid)
         return f"cancelled {aid}"
     return "[error] unknown agent tool"
-
-
-# Soft "keep going" nudges. The turn is never hard-stopped by a round count;
-# instead, once the soft threshold is reached the loop injects one of these as
-# a user message — light first, then more firmly — and keeps working. A plain
-# user "keep going" was enough to resume stalled work, so automate that.
-_ROUND_NUDGES = (
-    "You've done a lot of work already. If the task isn't finished, continue "
-    "with the next concrete step — don't stop early or just summarise.",
-    "You are not done yet. Keep using tools and finish the actual work, then "
-    "verify it. Don't wrap up while the task is incomplete.",
-    "Do NOT stop. Continue until the task is fully done and verified. If you "
-    "are genuinely blocked, state the blocker instead of ending the turn.",
-)
-
-
-def _round_nudge(level: int) -> str:
-    return _ROUND_NUDGES[min(max(0, int(level)), len(_ROUND_NUDGES) - 1)]
-
-
-_PREMATURE_STOP_RE = re.compile(
-    r"\b(let me|let'?s|i'?ll|i will|i'?m going to|i am going to|"
-    r"now (?:i|i'?ll|we|the|let)|"
-    r"next[,:]?\s*(?:i|i'?ll|the|we)|"
-    r"going to (?:check|verify|look|read|run|inspect|fix|update|add|write|"
-    r"create|apply|search|grep|edit)|"
-    r"about to (?:check|verify|read|run|inspect|look)|"
-    r"remaining[: ]|next steps?[: ]|still need|to finish[: ]|after that,? )",
-    re.I)
-
-_GERUND_STOP_RE = re.compile(
-    r"(?:^|[.!?:]\s+)(?:checking|verifying|reading|looking|inspecting|"
-    r"searching|running|examining|reviewing|updating|adding|writing|fixing|"
-    r"applying|confirming|testing|scanning|validating|wiring|editing|"
-    r"opening|listing|grepping)\b",
-    re.I)
-
-
-def _looks_like_premature_stop(text: str) -> bool:
-    """True when a no-tool-call reply is really an 'I'm about to act' note.
-
-    A model that narrates the next step ("Let me verify…", "Now the badge
-    style…", "Next I'll…") without actually calling a tool otherwise ends the
-    turn mid-task. Such a reply is a continuation cue, not a final answer.
-    """
-    t = str(text or "").strip()
-    if not t or len(t) > 600:
-        return False
-    low = t.lower()
-    # Genuine hand-backs / questions to the user are real endings.
-    if ("let me know" in low or "would you like" in low
-            or "shall i" in low or t.rstrip().endswith("?")):
-        return False
-    # A structured multi-paragraph answer is a real final, not a cue.
-    if t.count("\n") >= 3 and len(t) > 300:
-        return False
-    # A short reply that opens with "Now ..." is almost always mid-plan.
-    if low.startswith("now ") and len(t) < 400:
-        return True
-    return bool(_PREMATURE_STOP_RE.search(t) or _GERUND_STOP_RE.search(t))
-
-
-_COMPLETION_RE = re.compile(
-    r"\b(done|complete|completed|finished|implemented|verified|passing|"
-    r"tests? pass|all set|summary|ready to|that'?s it|wrapped up|solved)\b",
-    re.I)
-
-
-def _short_unfinished(text: str) -> bool:
-    """A short no-tool reply after tool work with NO completion signal.
-
-    Catches bare status/plan lines like "Router is mounted. Final check on
-    the helpers…" that don't contain "let me"/"now" and so would otherwise
-    end a turn mid-task. A reply that says done/verified/finished is a real
-    ending and is never treated as unfinished.
-    """
-    t = str(text or "").strip()
-    if not t or len(t) > 350:
-        return False
-    low = t.lower()
-    if ("let me know" in low or "would you like" in low
-            or t.rstrip().endswith("?")):
-        return False
-    if t.count("\n") >= 3 and len(t) > 200:
-        return False
-    return not _COMPLETION_RE.search(t)
-
-
-def _dynamic_round_budget(model: str, task: str) -> int:
-    """Round count at which the Harness *nudges* the model to keep going.
-
-    This is a soft trigger, not a hard cap: reaching it injects an escalating
-    "keep going" message and the turn continues. Sized by the model's per-slot
-    context and task size.
-    """
-    try:
-        ctx = int(assistant_agents.context_per_slot(model) or 8192)
-    except Exception:
-        ctx = 8192
-    base = 12 + min(80, max(0, ctx) // 1024)
-    base += min(60, len(str(task or "")) // 300)
-    return max(12, min(160, base))
 
 
 async def _board_spawn_for_request(card: dict, request: Request,
@@ -10686,28 +7070,6 @@ async def _board_alert(owner: str, card_id: str, title: str, status: str,
         pass
 
 
-_FILE_WRITE_TOOL_NAMES = {
-    "write", "edit", "patch", "apply_patch", "write_bin",
-    "worktree_create", "vcs_commit", "git_commit",
-}
-
-
-def _agent_changed_files(agent: dict, card: dict) -> list:
-    """Heuristic: did this card change any files? Used to decide whether the
-    final review agent must run. Explicit tool writes (or card-declared files)
-    count; read-only research/planning cards do not."""
-    files = [str(x).strip() for x in (card.get("files") or [])
-             if str(x).strip()]
-    if files:
-        return files[:200]
-    for s in (agent.get("steps") or []):
-        if not isinstance(s, dict) or s.get("kind") != "tool_call":
-            continue
-        if str(s.get("name") or "") in _FILE_WRITE_TOOL_NAMES:
-            return ["(workspace diff — see review findings)"]
-    return []
-
-
 def _spawn_review_agent(agent: dict, ctx: dict, c, fwd: dict, user: str,
                         session: str, companion: bool, card: dict,
                         changed: list) -> dict:
@@ -10854,148 +7216,6 @@ async def _run_board_card_agent(agent: dict, ctx: dict, c, fwd: dict,
             await hb
         except (asyncio.CancelledError, Exception):
             pass
-
-
-def _convo_with_tools(msgs):
-    """Rebuild prior assistant turns in proper order for the model.
-
-    Stored assistant turns keep their final text in `content`; the ordered
-    `segments` hold the real sequence (text, tool calls, tool results, ...).
-    Sent as plain `content`, the model saw no evidence it had searched and
-    confabulated ("I didn't actually search"). Reconstruct each such turn as
-    the canonical sequence — assistant(content=tool_calls) -> tool(results) ->
-    assistant(text) — preserving order. Reasoning segments are skipped on
-    purpose: prior thinking is display-only (replaying it loops/confuses the
-    model and wastes context); the model needs the tool RESULTS.
-    """
-    out = []
-    idx = 0
-    for m in (msgs or []):
-        if not isinstance(m, dict) or m.get("role") != "assistant":
-            out.append(m)
-            continue
-        segs = [s for s in (m.get("segments") or []) if isinstance(s, dict)]
-        has_tool_seg = any(s.get("type") == "tool" for s in segs)
-        legacy = m.get("tools")
-        if not has_tool_seg and not legacy:
-            out.append(m)
-            continue
-        if not segs:
-            # legacy tools-only message: no order info, append a summary.
-            lines = []
-            for t in (legacy or [])[:12]:
-                if not isinstance(t, dict):
-                    continue
-                outp = str(t.get("output") or "")
-                if len(outp) > 1000:
-                    outp = outp[:1000] + " …"
-                lines.append(f"- {t.get('name') or 'tool'}"
-                             f"({t.get('args') or ''}) => {outp}")
-            if lines:
-                m = dict(m)
-                m["content"] = (str(m.get("content") or "")
-                                + "\n\n[tool results from this turn]\n"
-                                + "\n".join(lines))
-            out.append(m)
-            continue
-
-        idx += 1
-        call_no = [0]
-        pending = []      # tool entries awaiting their tool message
-        buf = []          # text pending for the next assistant message
-        text_seen = [False]
-
-        def flush():
-            if not pending:
-                return
-            tc = []
-            for t in pending:
-                call_no[0] += 1
-                cid = f"call_{idx}_{call_no[0]}"
-                t["_cid"] = cid
-                tc.append({"id": cid, "type": "function",
-                           "function": {"name": t["_name"],
-                                        "arguments": t["_args"]}})
-            content = "".join(buf).strip()
-            buf.clear()
-            out.append({"role": "assistant", "content": content,
-                        "tool_calls": tc})
-            for t in pending:
-                out.append({"role": "tool", "tool_call_id": t["_cid"],
-                            "name": t["_name"], "content": t["_out"]})
-            pending.clear()
-
-        for s in segs:
-            typ = s.get("type")
-            if typ == "reasoning":
-                continue
-            if typ == "text":
-                text_seen[0] = True
-                if pending:
-                    flush()           # the tool block precedes this text
-                buf.append(str(s.get("text") or ""))
-            elif typ == "tool":
-                outp = str(s.get("output") or "")
-                if len(outp) > 1000:
-                    outp = outp[:1000] + " …"
-                pending.append({"_name": str(s.get("name") or "tool"),
-                                "_args": str(s.get("args") or "{}") or "{}",
-                                "_out": outp})
-        flush()
-        tail = "".join(buf).strip()
-        if tail:
-            out.append({"role": "assistant", "content": tail})
-        elif not text_seen[0]:
-            c = str(m.get("content") or "").strip()
-            if c:
-                out.append({"role": "assistant", "content": c})
-    return out
-
-
-def _turn_path(owner: str, chat_id: str) -> str:
-    base = os.path.normpath(os.path.join(runtime_paths.data_dir(), "config", "assistant", "turns"))
-    path = os.path.normpath(os.path.join(base, _safe_part(owner), _safe_part(chat_id) + ".json"))
-    if not path.startswith(base + os.sep):
-        raise ValueError("turn path outside the turns folder")
-    return path
-
-
-def _journal_turn(owner: str, chat_id: str, model: str, convo,
-                  status: str, final: str = "") -> None:
-    chat_id = str(chat_id or "").strip()
-    if not chat_id:
-        return
-    try:
-        rows = []
-        for m in (convo or []):
-            if not isinstance(m, dict):
-                continue
-            row = {k: m.get(k) for k in
-                   ("role", "content", "tool_calls", "tool_call_id")
-                   if m.get(k) is not None}
-            rows.append(row)
-        rows = rows[-600:]
-        path = _turn_path(owner, chat_id)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"owner": owner, "chat_id": chat_id,
-                       "model": str(model or ""), "status": status,
-                       "updated": time.time(),
-                       "final": str(final or "")[:200000],
-                       "convo": rows}, f)
-        os.replace(tmp, path)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _load_turn(owner: str, chat_id: str) -> dict:
-    try:
-        with open(_turn_path(owner, chat_id), "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except Exception:  # noqa: BLE001
-        return {}
 
 
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
@@ -11791,98 +8011,6 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                       "X-Accel-Buffering": "no"})
 
 
-_ACP_SESSIONS: dict = {}
-
-
-def _sse(obj) -> str:
-    return "data: " + json.dumps(obj) + "\n\n"
-
-
-def _backend_refusal_text(backend_id: str, res: dict) -> str:
-    code = str((res or {}).get("code") or "backend_unavailable")
-    hints = {
-        "backend_not_granted": "this account is not granted this harness",
-        "backend_unavailable": "no machine is offering this harness",
-        "harness_offline": "the machine that hosts it is offline",
-        "backend_auth_required": "sign in to the harness on its host",
-        "capability_missing": "the harness lacks a required capability",
-    }
-    return ("Cloud harness '%s' cannot start: %s (%s). If the hosting machine's "
-            "companion is offline, reconnect it and retry."
-            % (backend_id, hints.get(code, code), code))
-
-
-_LOCAL_ACP: dict = {}
-_ACTIVE_CHAT_TURNS: dict = {}
-_LOCAL_ACP_TTL = 7200.0
-_LOCAL_ACP_MAX = 8
-
-
-async def _local_acp_close(entry) -> None:
-    try:
-        tr = entry.get("transport") if isinstance(entry, dict) else entry
-        if tr is not None:
-            await tr.close()
-    except Exception:
-        pass
-
-
-async def _local_acp_evict(keep=None) -> None:
-    now = time.time()
-    for k, v in list(_LOCAL_ACP.items()):
-        if k == keep:
-            continue
-        if now - float(v.get("used") or 0) > _LOCAL_ACP_TTL:
-            await _local_acp_close(v)
-            _LOCAL_ACP.pop(k, None)
-    extra = len(_LOCAL_ACP) - _LOCAL_ACP_MAX
-    if extra > 0:
-        order = sorted(_LOCAL_ACP.items(),
-                       key=lambda kv: float(kv[1].get("used") or 0))
-        for k, v in order:
-            if extra <= 0:
-                break
-            if k == keep:
-                continue
-            await _local_acp_close(v)
-            _LOCAL_ACP.pop(k, None)
-            extra -= 1
-
-
-async def close_local_acp() -> None:
-    for v in list(_LOCAL_ACP.values()):
-        await _local_acp_close(v)
-    _LOCAL_ACP.clear()
-
-
-def _recent_transcript(messages, *, limit=40, max_chars=16000) -> str:
-    """Compact prior-chat transcript used when a fresh ACP session starts.
-
-    The adapter keeps its own conversation for a live session, so this is only
-    prepended to the first prompt after a new session (farm restart, lost
-    session) so Claude does not lose the chat context.
-    """
-    msgs = list(messages or [])
-    prior = msgs[:-1][-limit:] if msgs else []
-    lines, budget = [], max_chars
-    for m in prior:
-        role = getattr(m, "role", "") or ""
-        content = str(getattr(m, "content", "") or "").strip()
-        if not content:
-            continue
-        if len(content) > 4000:
-            content = content[:4000] + " …"
-        line = f"{role}: {content}"
-        if budget - len(line) < 0:
-            break
-        budget -= len(line)
-        lines.append(line)
-    if not lines:
-        return ""
-    return ("Earlier conversation in this chat (for context; the user's new "
-            "message follows):\n" + "\n".join(lines) + "\n\n")
-
-
 def _machine_context(request) -> str:
     """Tell the external harness which companion is the user's own machine."""
     try:
@@ -11907,73 +8035,6 @@ def _machine_context(request) -> str:
             "computer\", or Windows/local paths, call farm_companion_* "
             "(list/read/write/run) for this machine. Your own Bash/Read tools "
             "run on the Linux farm host and are NOT the user's machine.\n\n")
-
-
-def _farm_delegation_policy() -> str:
-    """Steer an external harness to the farm's own orchestration surfaces."""
-    return (
-        "Farm delegation policy (use the FARM tools, not your built-in "
-        "equivalents, for any work on this farm):\n"
-        "- Before coding in a repo, read AGENTS.md and CLAUDE.md at the root "
-        "(and nearest parent). If they conflict, AGENTS.md wins for farm rules; "
-        "do not rewrite either unless asked.\n"
-        "- Sub-agents: farm_spawn_agent / farm_wait_agent / farm_agent_status. "
-        "They appear in the farm Agents tab and mirror to Kanban cards. Do NOT "
-        "use your built-in Agent/subagent tool for farm work.\n"
-        "- Kanban: farm_board_list / farm_board_new / farm_board_create / "
-        "farm_board_cards / farm_board_update.\n"
-        "- Scheduled/background: farm_automation_list / farm_automation_create / "
-        "farm_automation_run / farm_automation_toggle / farm_automation_delete. "
-        "Do NOT use CronCreate, CronList, ScheduleWakeup, /loop, or /schedule.\n"
-        "- Machines: farm_machine_list / farm_machine_select, and "
-        "farm_companion_* to read/run on the selected companion.\n"
-        "- Questions: farm_ask_user. Never ask the user a question in prose; "
-        "call farm_ask_user with concrete options and wait for the answer.\n\n")
-
-
-def _farm_skills_context(request, *, budget=24000) -> str:
-    """The farm's own Skills library as context for an external harness.
-
-    Claude Code only knows its own skills; this injects the granted farm
-    Skills (name, description, body) so the agent can follow them.
-    """
-    try:
-        allow = skills_host.allowed_for_request(request)
-    except Exception:
-        allow = None
-    try:
-        metas = skills.list_skills()
-    except Exception:
-        metas = []
-    parts, used = [], 0
-    for meta in metas:
-        slug = str(meta.get("slug") or "")
-        if not slug:
-            continue
-        if allow is not None and slug not in allow:
-            continue
-        try:
-            full = skills.get_skill(slug) or {}
-        except Exception:
-            full = {}
-        name = str(meta.get("name") or slug)
-        desc = str(meta.get("description") or "").strip()
-        content = str(full.get("content") or "").strip()
-        block = f"### {name} [{slug}]\n{desc}\n{content}"
-        if used + len(block) > budget:
-            short = f"### {name} [{slug}]\n{desc}"
-            if used + len(short) > budget:
-                break
-            parts.append(short)
-            used += len(short)
-            continue
-        parts.append(block)
-        used += len(block)
-    if not parts:
-        return ""
-    return ("Farm Skills available to you (the farm's own Skills library; use "
-            "their instructions when relevant):\n" + "\n\n".join(parts)
-            + "\n\n")
 
 
 async def _local_backend_stream(c, request, settings, backend_id, ws,
@@ -13605,129 +9666,6 @@ async def assistant_decide_chat(d: DecideChatIn, request: Request):
 
 
 # ---------------- document ingest ----------------
-class DocFile(pydantic.BaseModel):
-    filename: str
-    data_b64: str
-
-
-class IngestIn(pydantic.BaseModel):
-    collection: str
-    model: str
-    files: list[DocFile] = []
-    chunk_size: int = 900
-    overlap: int = 120
-    distance: str = "Cosine"
-
-
-_TEXT_EXT = {"txt", "md", "markdown", "rst", "log", "csv", "tsv", "json",
-             "toml", "ini", "cfg",
-             "yaml", "yml", "toml", "ini", "cfg", "xml", "html", "htm",
-             "py", "js", "ts", "tsx", "jsx", "sh", "css", "sql", "c", "h",
-             "cpp", "go", "rs", "java"}
-
-
-def _strip_html(html: str) -> str:
-    html = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)
-    text = re.sub(r"(?s)<[^>]+>", " ", html)
-    for a, b in (("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"),
-                 ("&gt;", ">"), ("&#39;", "'"), ("&quot;", '"')):
-        text = text.replace(a, b)
-    return re.sub(r"[ \t]+", " ", text)
-
-
-def _csv_to_text(text: str, delimiter: str) -> str:
-    """Stdlib CSV/TSV -> Markdown table; capped so huge files stay sane."""
-    import csv
-    import io as _io
-    try:
-        rows = []
-        for i, row in enumerate(csv.reader(_io.StringIO(text),
-                                           delimiter=delimiter)):
-            if i >= 5000:
-                rows.append(["... truncated ..."])
-                break
-            cells = []
-            for c in row[:100]:
-                c = str(c or "").replace("|", "\\|").replace("\n", " ")
-                cells.append(c[:500])
-            rows.append(cells)
-    except Exception:
-        return text
-    if not rows:
-        return text
-    def line(cells):
-        return "| " + " | ".join(cells) + " |"
-    width = max(len(r) for r in rows)
-    rows = [r + [""] * (width - len(r)) for r in rows]
-    out = [line(rows[0]), "| " + " | ".join(["---"] * width) + " |"]
-    out += [line(r) for r in rows[1:]]
-    return "\n".join(out)
-
-
-def _markitdown_text(data: bytes, ext: str):
-    try:
-        from markitdown import MarkItDown
-        res = MarkItDown().convert_stream(
-            io.BytesIO(data), file_extension="." + ext)
-        text = str(getattr(res, "text_content", "") or "")
-        return text if text.strip() else None
-    except Exception:
-        return None
-
-
-def extract_text(filename: str, data: bytes) -> str:
-    """Best-effort text extraction for common document types."""
-    ext = (filename.rsplit(".", 1)[-1] if "." in filename else "").lower()
-    if ext in ("pdf", "docx", "pptx", "xlsx", "xlsm", "csv", "tsv",
-               "html", "htm", "xml", "json", "epub", "rtf", "odt",
-               "ods", "odp", "eml", "msg", "ipynb", "zip"):
-        converted = _markitdown_text(data, ext)
-        if converted:
-            return converted
-    if ext in ("csv", "tsv"):
-        text = data.decode("utf-8", "replace")
-        return _csv_to_text(text, "\t" if ext == "tsv" else ",")
-    if ext == "pdf":
-        try:
-            from pypdf import PdfReader
-        except Exception:
-            raise ValueError("PDF support needs the 'pypdf' package")
-        reader = PdfReader(io.BytesIO(data))
-        return "\n\n".join((p.extract_text() or "") for p in reader.pages)
-    if ext in ("docx", "doc"):
-        try:
-            import docx
-        except Exception:
-            raise ValueError("DOCX support needs the 'python-docx' package")
-        document = docx.Document(io.BytesIO(data))
-        return "\n".join(p.text for p in document.paragraphs)
-    if ext in ("xlsx", "xlsm"):
-        try:
-            import openpyxl
-        except Exception:
-            raise ValueError("XLSX support needs the 'openpyxl' package")
-        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True,
-                                    data_only=True)
-        out = []
-        for ws in wb.worksheets:
-            out.append(f"# Sheet: {ws.title}")
-            for row in ws.iter_rows(values_only=True):
-                cells = ["" if c is None else str(c) for c in row]
-                if any(cells):
-                    out.append("\t".join(cells))
-        return "\n".join(out)
-    text = data.decode("utf-8", "replace")
-    if ext in ("html", "htm", "xml"):
-        return _strip_html(text)
-    if ext in ("json",):
-        try:
-            return json.dumps(json.loads(text), indent=2)
-        except Exception:
-            return text
-    if ext in _TEXT_EXT or not ext:
-        return text
-    # unknown binary type: refuse rather than embed garbage
-    raise ValueError(f"unsupported file type '.{ext}'")
 
 
 def _require_collection(request: Request, name: str,
@@ -13763,19 +9701,6 @@ async def assistant_system_prompt_preview(k: PromptIn, request: Request):
     return {"prompt": _dynamic_system_prompt(ctx, k, request)}
 
 
-class AnswerItem(pydantic.BaseModel):
-    selected: list[str] = []
-    custom: str = ""
-
-
-class AnswerIn(pydantic.BaseModel):
-    question_id: str
-    # one entry per question in the form; legacy single answers still work
-    answers: list[AnswerItem] = []
-    selected: list[str] = []
-    custom: str = ""
-
-
 @router.post("/api/assistant/answer")
 async def assistant_answer(k: AnswerIn, request: Request):
     """Resolve a pending ask_user question (single or multi-question form)."""
@@ -13797,10 +9722,6 @@ async def assistant_answer(k: AnswerIn, request: Request):
     return {"ok": True}
 
 
-class CommandsBulkIn(pydantic.BaseModel):
-    commands: list = []
-
-
 @router.put("/api/assistant/commands")
 async def replace_commands(k: CommandsBulkIn, request: Request):
     vals = []
@@ -13819,11 +9740,6 @@ async def replace_commands(k: CommandsBulkIn, request: Request):
     return {"ok": True}
 
 
-class WorkspaceIn(pydantic.BaseModel):
-    workspace: str = ""
-    harness_id: str = ""
-
-
 @router.post("/api/assistant/companion/workspace")
 async def assistant_workspace(k: WorkspaceIn, request: Request):
     owner = _owner(request)
@@ -13832,13 +9748,6 @@ async def assistant_workspace(k: WorkspaceIn, request: Request):
                                     lock=bool(k.workspace))
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"ok": True, "workspace": companion_harness.workspace(owner, hid)}
-
-
-class HarnessResultIn(pydantic.BaseModel):
-    id: str
-    exit_code: int = 0
-    output: str = ""
-    data: dict | list | None = None
 
 
 async def _desktop_read_job(request: Request, op: str, args: dict,
@@ -13884,10 +9793,6 @@ async def desktop_file(request: Request, path: str):
     if not path:
         raise HTTPException(400, "path is required")
     return await _desktop_read_job(request, "read", {"path": path}, allow_home=True)
-
-
-class DesktopWorkspaceIn(pydantic.BaseModel):
-    path: str = ""
 
 
 @router.post("/api/assistant/desktop/workspace")
@@ -14080,8 +9985,8 @@ def _pair_cleanup():
             _PAIR_CODES.pop(code, None)
 
 
-@router.post("/api/companion/pair")
-async def companion_pair_create(request: Request):
+def _pair_issue(request: Request) -> dict:
+    """A one-time pairing code for the caller's own key (header or session)."""
     _pair_cleanup()
     key = (access.request_token_from_scope(request.scope)
            or access.request_key(request) or "").strip()
@@ -14096,6 +10001,29 @@ async def companion_pair_create(request: Request):
     return {"code": code, "expires_in": 300, "url": base,
             "tls_pin": pin, "tls_ca_url": ca_url,
             "pair_url": base + "/companion/pair?code=" + code}
+
+
+@router.post("/api/companion/pair")
+async def companion_pair_create(request: Request):
+    return _pair_issue(request)
+
+
+@router.get("/companion/sso-done")
+async def companion_sso_done(request: Request):
+    """Where a companion's single sign-on lands. The companion apps cannot
+    finish SSO inside their own window (providers refuse embedded views, and
+    the apps send other sites to the system browser), so they start SSO in
+    the browser with next=/companion/sso-done. After sign-in the browser
+    holds the session; this hands that person's own key to the app through
+    the usual one-time pairing link, which the app asks to confirm."""
+    from fastapi.responses import RedirectResponse
+    try:
+        r = _pair_issue(request)
+    except HTTPException:
+        return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/companion/pair?code=" + r["code"],
+                            status_code=303,
+                            headers={"Cache-Control": "no-store"})
 
 
 class PairExchangeIn(pydantic.BaseModel):
@@ -14687,43 +10615,6 @@ async def assistant_ingest(k: IngestIn, request: Request):
 
 
 # ---------------- memory management (per granted collection) ----------------
-class MemoryNameIn(pydantic.BaseModel):
-    name: str
-
-
-class MemoryCreateIn(pydantic.BaseModel):
-    name: str
-    model: str = ""
-
-
-def _scroll_point_ids(name: str) -> list:
-    ids, offset = [], None
-    while True:
-        body = {"limit": 1000, "with_payload": False, "with_vector": False}
-        if offset is not None:
-            body["offset"] = offset
-        st, data = qdrant.request(
-            "POST", f"/collections/{name}/points/scroll", body)
-        if st != 200 or not isinstance(data, dict):
-            raise RuntimeError(f"scroll failed: {data}")
-        result = data.get("result") or {}
-        pts = result.get("points") or []
-        ids.extend(p.get("id") for p in pts if p.get("id") is not None)
-        offset = result.get("next_page_offset")
-        if not pts or offset is None:
-            break
-    return ids
-
-
-def _clear_points(name: str) -> int:
-    ids = _scroll_point_ids(name)
-    for i in range(0, len(ids), 1000):
-        st, body = qdrant.request(
-            "POST", f"/collections/{name}/points/delete?wait=true",
-            {"points": ids[i:i + 1000]})
-        if st not in (200, 201):
-            raise RuntimeError(f"delete failed: {body}")
-    return len(ids)
 
 
 def _granted(request: Request, name: str) -> bool:
@@ -14893,13 +10784,6 @@ async def memory_ensure(request: Request):
     return {"collection": name, "created": True, "dim": dim, "available": True}
 
 
-class DocumentIn(pydantic.BaseModel):
-    collection: str
-    doc_id: str
-
-
-
-
 @router.get("/api/assistant/memory/dream/status")
 @router.post("/api/assistant/memory/dream/reset")
 async def memory_dream_reset(request: Request):
@@ -14940,11 +10824,6 @@ async def memory_document(k: DocumentIn, request: Request):
     return doc
 
 
-class ChiefDirectiveIn(pydantic.BaseModel):
-    text: str
-    title: str = ""
-
-
 @router.get("/api/assistant/chief")
 async def chief_status(request: Request):
     """Chief of Staff operating picture (board, agents, memory)."""
@@ -14962,33 +10841,6 @@ async def chief_directive(k: ChiefDirectiveIn, request: Request):
         raise HTTPException(400, out)
     return {"ok": True, "message": out,
             "status": assistant_chief.status(owner)}
-
-
-class DecisionAnswerIn(pydantic.BaseModel):
-    choice: str = ""
-
-
-class BrainSyncIn(pydantic.BaseModel):
-    collection: str = ""
-    model: str = ""
-    scopes: list[str] | None = None
-    limit: int = 2000
-
-
-class BrainImportIn(pydantic.BaseModel):
-    collection: str
-    limit: int = 5000
-
-
-class CodeIndexIn(pydantic.BaseModel):
-    workspace: str
-    collection: str = ""
-    model: str = ""
-
-
-class BudgetIn(pydantic.BaseModel):
-    limit: int = 0
-    model: str = ""
 
 
 @router.get("/api/assistant/decisions")
@@ -15081,9 +10933,6 @@ async def brain_metrics(request: Request):
     return memory_metrics.snapshot(_owner(request))
 
 
-_AUTO_INDEX_LAST: dict = {}
-
-
 def _maybe_auto_reindex(owner: str, key: str, chat_id: str, name: str) -> None:
     chat_id = str(chat_id or "").strip()
     if not chat_id:
@@ -15122,31 +10971,12 @@ async def _auto_reindex(owner: str, key: str, ws: str) -> None:
               level=logging.WARNING)
 
 
-def _safe_repo_path(path: str) -> str:
-    p = str(path or "").strip()
-    if not p:
-        return ""
-    if p.startswith(("/", "\\")) or ".." in p.replace("\\", "/").split("/"):
-        raise HTTPException(400, "path must stay inside the workspace")
-    return p
-
-
 def _repo_workspace(owner: str, key: str, chat_id: str) -> str:
     try:
         chat = _find_chat(_read_store(owner, key), chat_id) if chat_id else {}
     except Exception:
         chat = {}
     return str((chat or {}).get("workspace") or "").strip()
-
-
-def _git_run(ws: str, args: list) -> dict:
-    try:
-        r = subprocess.run(["git", "-C", ws] + args, capture_output=True,
-                           text=True, timeout=25)
-        return {"ok": r.returncode == 0,
-                "output": (r.stdout or r.stderr or "")[:40000]}
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "output": "git failed: " + str(e)[:300]}
 
 
 @router.get("/api/assistant/repo/status")
@@ -15186,11 +11016,6 @@ async def repo_diff(request: Request, chat_id: str = "", path: str = "",
     raise HTTPException(400, "no workspace for this chat")
 
 
-class RepoIndexIn(pydantic.BaseModel):
-    chat_id: str = ""
-    collection: str = ""
-
-
 @router.post("/api/assistant/repo/index")
 async def repo_index(k: RepoIndexIn, request: Request):
     owner = _owner(request)
@@ -15224,11 +11049,6 @@ async def repo_index(k: RepoIndexIn, request: Request):
         _alog("repo_index_failed owner=%s ws=%s error=%s", owner, ws,
               str(e)[:300], level=logging.WARNING)
         raise HTTPException(502, f"code index failed: {e}")
-
-
-class RepoAutoIn(pydantic.BaseModel):
-    enabled: bool = False
-    chat_id: str = ""
 
 
 @router.post("/api/assistant/repo/auto")
@@ -15267,78 +11087,6 @@ async def repo_auto(k: RepoAutoIn, request: Request):
     await memory_code.index_codebase(owner, ws, "", model, auto=True,
                                      api_key=_req_key(request))
     return {"ok": True, "enabled": True, "indexed": True}
-
-
-_BROWSE_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv",
-                "dist", "build", ".next", "target"}
-
-
-_SANDBOX_BROWSE = r"""
-import os,base64,json
-p=base64.b64decode(os.environ.get("FARM_BROWSE_PATH","")).decode() or "."
-p=os.path.abspath(os.path.expanduser(p))
-if os.path.isdir(p):
-    items=[]
-    try:
-        names=sorted(os.listdir(p))
-    except Exception as e:
-        print(json.dumps({"error":str(e)})); raise SystemExit
-    for n in names[:500]:
-        f=os.path.join(p,n)
-        try: st=os.stat(f)
-        except Exception: continue
-        items.append({"name":n,"path":f,"abs":f,
-                      "type":"dir" if os.path.isdir(f) else "file",
-                      "size":st.st_size})
-    out={"type":"dir","abs":p,"entries":items}
-elif os.path.isfile(p):
-    try:
-        size=os.path.getsize(p)
-        data=open(p,"rb").read(200000)
-        try: text=data.decode("utf-8")
-        except Exception: text=data.decode("latin-1")
-        out={"type":"file","abs":p,"size":size,"content":text}
-    except Exception as e:
-        out={"error":str(e)}
-else:
-    out={"error":"not found"}
-print(json.dumps(out))
-"""
-
-
-async def _sandbox_repo_files(user: str, path: str) -> dict:
-    import base64 as _b64
-    from farm_addons import terminal
-    p = _b64.b64encode(str(path or ".").encode()).decode()
-    cmd = "FARM_BROWSE_PATH=" + p + " python3 -c '" + _SANDBOX_BROWSE + "'"
-    res = await run_in_threadpool(
-        terminal.exec_command, user, cmd, "", "assistant", 30)
-    r = res.get("result") if isinstance(res, dict) else {}
-    lines = []
-    if isinstance(r, dict):
-        for item in (r.get("output") or []):
-            if isinstance(item, dict):
-                lines.append(str(item.get("data") or item.get("text") or ""))
-            else:
-                lines.append(str(item))
-    body = "".join(lines)
-    data = {}
-    for line in reversed(body.splitlines()):
-        line = line.strip()
-        if line.startswith("{") and line.endswith("}"):
-            try:
-                data = json.loads(line)
-                break
-            except Exception:
-                continue
-    if not data:
-        raise HTTPException(400, "Open Terminal is unavailable or returned no listing")
-    if data.get("error"):
-        raise HTTPException(400, str(data["error"]))
-    data.setdefault("workspace", "")
-    data["workspace_set"] = False
-    data["backend"] = "sandbox"
-    return data
 
 
 @router.get("/api/assistant/repo/files")
@@ -15507,10 +11255,6 @@ async def brain_sync(k: BrainSyncIn, request: Request):
     return await memory_backends.qdrant_sync(
         owner, collection=collection, model=model, scopes=k.scopes,
         limit=k.limit)
-
-
-class RerankDownloadIn(pydantic.BaseModel):
-    force: bool = False
 
 
 @router.post("/api/assistant/brain/rerank/download")

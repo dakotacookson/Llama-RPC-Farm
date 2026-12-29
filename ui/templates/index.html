@@ -10,6 +10,8 @@
       var q = new URLSearchParams(location.search || "");
       if (q.get("companion") === "1" || q.get("companion") === "true") {
         window.__FARM_COMPANION__ = true;
+        // a companion that sends SSO to the browser and pairs back
+        if (q.get("sso") === "browser") window.__FARM_COMPANION_SSO__ = true;
         document.documentElement.classList.add("companion-boot");
       }
     } catch (e) {}
@@ -1470,7 +1472,7 @@ technical | bugs, errors, login problems</textarea></label>
             <span class="chip-label" id="set-perf-mode-label">Logged mode</span>
           </button>
         </div>
-        <p class="hint" id="set-perf-mode-hint">Logged mode starts every model with llama.cpp scheduler and RPC debug logging (<code>GGML_SCHED_DEBUG</code>, <code>GGML_RPC_DEBUG</code>), which the Visualizer and Logs tabs read. Performance mode turns that logging off for faster generation and hides both tabs for everyone. Switching re-pushes every model's start script; a model that is already loaded keeps its old mode until it is reloaded.</p>
+        <p class="hint" id="set-perf-mode-hint">Logged mode starts every model with llama.cpp scheduler and RPC debug logging (<code>GGML_SCHED_DEBUG</code>, <code>GGML_RPC_DEBUG</code>), which the Visualizer and Logs tabs read. It also runs model servers verbose (<code>-v</code>), so each server's log file holds every request and reply in full. Performance mode turns that logging off, keeps request text out of server logs, for faster generation and hides both tabs for everyone. Switching re-pushes every model's start script; a model that is already loaded keeps its old mode until it is reloaded.</p>
       </div>
       <div class="card" id="settings-defaults-card">
         <details id="defaults-wrap" class="collapsible-panel">
@@ -2191,15 +2193,16 @@ technical | bugs, errors, login problems</textarea></label>
         <span id="addons-status" class="serving-ind">…</span>
       </div>
       <div id="addons-mcp-stats" class="addon-stats"></div>
-      <p class="hint" style="margin:12px 0">Host MCP servers on this farm box and expose them to the LAN behind one authenticated endpoint. The URL below is the <b>plain-HTTP addon endpoint</b> (port 8198) — no CA/TLS needed; the dashboard stays HTTPS. Clients send a farm access key; tools appear as <code>server__tool</code>. Admins can disable plain HTTP in Settings → Defaults.</p>
+      <p class="hint" style="margin:12px 0">Host MCP servers on this farm box and expose them to the LAN behind one authenticated endpoint. The URL below is the <b>address to give clients</b>: a trusted HTTPS address (a public URL or <code>tailscale serve</code>) when there is one, so nobody installs a certificate; otherwise the plain-HTTP LAN endpoint. A key can use it when <b>MCP</b> is on in its access and at least one server is selected. Tools appear as <code>server__tool</code>.</p>
 
       <div class="card">
         <div class="row" style="align-items:center; gap:10px; flex-wrap:wrap">
-          <label class="wide" style="flex:1; min-width:280px">Plain-LAN endpoint (no TLS) <input id="addons-endpoint-input" readonly style="width:100%"></label>
+          <label class="wide" style="flex:1; min-width:280px">Endpoint for clients <input id="addons-endpoint-input" readonly style="width:100%"></label>
           <button class="small" id="addons-copy-endpoint"><i class="fa-solid fa-copy"></i> Copy</button>
           <button class="small" id="addons-skillmd-btn"><i class="fa-solid fa-file-lines"></i> SKILL.md</button>
           <button class="small" id="addons-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
         </div>
+        <div id="addons-endpoint-why" class="hint" style="margin-top:6px"></div>
         <div id="addons-runtimes" class="hint" style="margin-top:6px"></div>
         <div id="addons-updates" class="hint" style="margin-top:6px"></div>
       </div>

@@ -607,7 +607,11 @@ def seed_local_master():
                 # every boot used to bounce llama-swap a few seconds after the
                 # app came up, stopping the models (the "goes down again"
                 # symptom).
-                if report.get("written") and _sm.status().get("running"):
+                # "written" lists every target even when it was byte-identical
+                # (and skipped), so it was always non-empty and every UI
+                # restart still bounced llama-swap. "changed" only holds the
+                # files that were really rewritten.
+                if report.get("changed") and _sm.status().get("running"):
                     try:
                         from farm_addons import memory_code
                         _indexing = memory_code.is_indexing()
