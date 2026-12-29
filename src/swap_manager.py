@@ -1914,6 +1914,9 @@ def _run(host, cmd, timeout=30):
 def _write_host(host, remote_path, text, mode=None):
     """Write text to a file on the host (local or SFTP).
 
+    Returns False when a local file already held exactly `text` (nothing
+    written), True otherwise. Remote writes always count as written.
+
     Local writes are atomic (temp file + os.replace) so a stale
     root-owned file in a user-writable directory gets replaced cleanly
     instead of raising Errno 13. This is the fresh-install-safe path:
@@ -1933,7 +1936,7 @@ def _write_host(host, remote_path, text, mode=None):
                             os.chmod(remote_path, int(mode))
                         except OSError:
                             pass
-                    return
+                    return False
         except OSError:
             pass
         parent = os.path.dirname(remote_path) or "."
@@ -1972,8 +1975,9 @@ def _write_host(host, remote_path, text, mode=None):
                 f"or sudo chown -R $USER '{parent}'"
             )
             raise PermissionError(f"{e}. {hint}") from e
-        return
+        return True
     agent_client.file_write(host, remote_path, text, mode=mode)
+    return True
 
 
 def _host_config_path(host, config_path):
@@ -2249,7 +2253,7 @@ def push_scripts():
     does not parse aborts the push with {"error": ...} and nothing is
     written; surviving operator configs/scripts get a .bak-<timestamp>
     copy first.
-    Returns {"written": [...], "backups": [...], "validated": bool,
+    Returns {"written": [...], "changed": [...], "backups": [...], "validated": bool,
              "warnings": [...] } (or {"error": ...} on abort)."""
     settings = load_settings()
     gen = launch_plan(settings["config_path"], settings["host_name"])
@@ -2276,12 +2280,13 @@ def push_scripts():
         bak = _backup_host_file(host, dest, stamp, new_content=content)
         if bak:
             backups.append(bak)
-    _write_host(host, abs_config, gen["yaml"])
     written = [abs_config]
+    changed = [abs_config] if _write_host(host, abs_config, gen["yaml"]) else []
     for fname, content in gen["_scripts"].items():
         dest = scripts_dir + "/" + fname
-        _write_host(host, dest, content,
-                    mode=0o600 if fname == SIDECAR_NAME else 0o755)
+        if _write_host(host, dest, content,
+                       mode=0o600 if fname == SIDECAR_NAME else 0o755):
+            changed.append(dest)
         written.append(dest)
     # Secure RPC: keep master-side mTLS client proxies in sync with the
     # deployment endpoints. No-op (and stops stale proxies) when off.
@@ -2299,7 +2304,8 @@ def push_scripts():
     except Exception as e:
         gen.setdefault("warnings", []).append(
             f"rpc_security: proxy refresh skipped: {e}")
-    return {"written": written, "backups": backups, "validated": True,
+    return {"written": written, "changed": changed, "backups": backups,
+            "validated": True,
             "warnings": gen.get("warnings", []),
             "models": gen.get("models", [])}
 
