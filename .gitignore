@@ -9,6 +9,7 @@ config/groups.yaml
 config/stores.yaml
 config/swap.yaml
 config/swap_groups.yaml
+config/always_loaded.json
 config/models/*.yaml
 config/model_icons.json
 generated/tune-history.csv*

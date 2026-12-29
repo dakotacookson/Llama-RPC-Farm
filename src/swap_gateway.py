@@ -218,10 +218,20 @@ async def _check_stuck_stops() -> None:
 
 
 
-# Cold model loads pull multi-GB weights off the network at once; several
-# starting together starve the NAS link (and small NIC RX rings) and stall
-# the whole farm. Admit ONE cold start at a time; warm models never wait.
-_cold_load_lock = asyncio.Lock()
+# Cold starts are serialized PER MODEL only: concurrent first requests for
+# the same model wait for one load instead of piling onto it, while
+# different models (other boxes, other serve groups) load in parallel.
+# (Was one farm-wide lock to protect the old NAS link; the current NAS
+# handles parallel weight reads, and the farm-wide lock made e.g. a model
+# on aibox3 wait minutes behind a 33 GB load on aibox1.)
+_cold_locks: dict[str, asyncio.Lock] = {}
+
+
+def _cold_lock(key: str) -> asyncio.Lock:
+    lock = _cold_locks.get(key)
+    if lock is None:
+        lock = _cold_locks[key] = asyncio.Lock()
+    return lock
 _warm_cache: dict[str, float] = {}
 _WARM_TTL = 1.0
 
@@ -442,10 +452,11 @@ async def _is_warm(key: str) -> bool:
 
 
 async def _cold_send(upstream_req, key: str):
-    """Send upstream, serializing COLD starts only.
+    """Send upstream, serializing COLD starts of the same model only.
 
-    The lock is held until llama-swap answers (model loaded), then released
-    before the body streams — weight loads serialize, inference does not.
+    The per-model lock is held until llama-swap answers (model loaded), then
+    released before the body streams. Different models load in parallel;
+    inference never waits.
     A 5xx is not cached as warm: the caller may retry a still-starting model.
     """
     async def _send(req):
@@ -463,7 +474,7 @@ async def _cold_send(upstream_req, key: str):
                 return resp
     if not key or await _is_warm(key):
         return await _send(upstream_req)
-    async with _cold_load_lock:
+    async with _cold_lock(key):
         if await _is_warm(key):
             return await _send(upstream_req)
         # this load may stop other models: hold new direct traffic for them

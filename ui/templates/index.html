@@ -123,6 +123,7 @@
         <button data-tab="logs" title="Live Logs"><i class="fa-solid fa-terminal"></i><span>Logs</span></button>
         <button data-tab="terminal" id="tab-btn-terminal" hidden title="Run OpenCode or Hermes in an embedded code terminal (admin only)"><i class="fa-solid fa-window-restore"></i><span>Code Terminals</span></button>
         <button data-tab="settings" title="Settings"><i class="fa-solid fa-gear"></i><span>Settings</span></button>
+        <button data-tab="always-loaded" id="tab-btn-always-loaded" hidden title="Always Loaded: load chosen models on a schedule (unrestricted admins only)"><i class="fa-solid fa-thumbtack"></i><span>Always Loaded</span></button>
         <button data-tab="setup-guide" id="tab-btn-setup-guide" hidden title="Setup guide (admin only)"><i class="fa-solid fa-wand-magic-sparkles"></i><span>Setup guide</span></button>
         <button data-tab="access" title="Access" id="tab-btn-access" hidden><i class="fa-solid fa-user-shield"></i><span>Access</span></button></div>
       </div>
@@ -1574,6 +1575,42 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
     </section>
 
+    <section id="tab-always-loaded" class="tab">
+      <div class="row" style="align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:10px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-thumbtack"></i></div>
+        <div style="flex:1; min-width:220px">
+          <h2 style="margin:0">Always Loaded</h2>
+          <p class="hint" style="margin:2px 0 0">Load chosen models on a schedule (default 2:00 AM every day). Models already loaded are skipped, and a run never unloads another model: serve groups decide what can stay loaded together. Jobs run with the access key of the admin who saved them.</p>
+        </div>
+        <button class="small" id="al-new" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)"><i class="fa-solid fa-plus"></i> New job</button>
+      </div>
+      <div id="al-status" class="hint" style="margin-bottom:8px"></div>
+      <div class="card" id="al-editor" hidden>
+        <h3 style="margin:0 0 10px" id="al-editor-title">New job</h3>
+        <div class="row" style="gap:12px; flex-wrap:wrap; align-items:flex-end">
+          <label style="flex:1; min-width:200px">Name<br><input id="al-name" type="text" maxlength="80" placeholder="Always loaded"></label>
+          <label>Time<br><input id="al-time" type="time" value="02:00"></label>
+        </div>
+        <div style="margin-top:10px">
+          <div class="hint" style="margin-bottom:4px">Days</div>
+          <div id="al-days" class="row" style="gap:6px; flex-wrap:wrap"></div>
+        </div>
+        <div style="margin-top:10px">
+          <div class="hint" style="margin-bottom:4px">Models to keep loaded <span id="al-model-count"></span></div>
+          <input id="al-model-filter" type="text" placeholder="Filter models" style="margin-bottom:6px; max-width:320px">
+          <div id="al-models" class="row" style="gap:6px; flex-wrap:wrap; max-height:320px; overflow:auto"></div>
+        </div>
+        <div id="al-conflicts" class="al-conflicts" hidden></div>
+        <div class="row" style="gap:8px; margin-top:12px; align-items:center; flex-wrap:wrap">
+          <span id="al-enabled-chip"></span>
+          <span style="flex:1"></span>
+          <button class="small" id="al-cancel">Cancel</button>
+          <button class="small" id="al-save" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)"><i class="fa-solid fa-floppy-disk"></i> Save</button>
+        </div>
+        <div id="al-editor-msg" class="hint" style="margin-top:6px"></div>
+      </div>
+      <div id="al-jobs"></div>
+    </section>
     <section id="tab-setup-guide" class="tab">
       <div class="row" style="align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:10px">
         <div class="addon-hero-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>

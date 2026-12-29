@@ -65,6 +65,7 @@ async def auth_me(request: Request, response: Response):
         if setup_state.force_enabled():
             setup_required = True
     return {"name": name, "user": user, "admin": admin, "scoped": scoped,
+            "unrestricted_admin": bool(access.admin_sees_everything()),
             "models": sorted(access.view_allow() or []),
             "logged_in": bool(user) or bool(tok),
             "features": access.features_for_request(request),

@@ -8702,3 +8702,8 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
 .mem-item-meta { display:flex; gap:6px; flex-wrap:wrap; padding:8px 14px; border-bottom:1px solid var(--border-soft); }
 .mem-item-text { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.92em; line-height:1.5; }
 .mem-item-text.md { white-space:normal; }
+
+/* Always Loaded (System) */
+.al-conflicts { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--warn, var(--bad)); border-radius: 8px; color: var(--warn, var(--bad)); font-size: 12px; display: grid; gap: 4px; }
+.al-results { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted); }
+.al-job h3 { font-size: 15px; }
