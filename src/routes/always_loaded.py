@@ -28,6 +28,7 @@ class JobIn(pydantic.BaseModel):
     hour: int = 2
     minute: int = 0
     days: list[int] = []          # cron day numbers 0=Sun..6=Sat; empty = every day
+    tz: str = ""                  # browser IANA zone; hour:minute are wall time there
     enabled: bool = True
 
 
@@ -76,7 +77,14 @@ async def al_list():
                            "group_exclusive": bool(g.get("exclusive")),
                            "group_persistent": bool(g.get("persistent")),
                            "loaded": d["id"] in loaded})
-        return {"jobs": [AL.public(j) for j in AL.list_jobs()],
+        jobs = []
+        for j in AL.list_jobs():
+            pj = AL.public(j)
+            # dry run against what is loaded right now (loads nothing)
+            pj["plan_now"] = AL.plan(list(j.get("models") or []),
+                                     set(loaded), groups) if swap_running else []
+            jobs.append(pj)
+        return {"jobs": jobs,
                 "models": models, "loaded": loaded,
                 "swap_running": swap_running, "days": AL.DAY_NAMES}
     return await run_in_threadpool(build)

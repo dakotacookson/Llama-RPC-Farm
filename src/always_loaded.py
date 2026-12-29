@@ -91,9 +91,38 @@ def cron_of(job: dict) -> str:
     return f"{int(job.get('minute', 0))} {int(job.get('hour', 2))} * * {dow}"
 
 
+def _tz(job: dict):
+    """The job's time zone (the saving browser's IANA zone); None = server local."""
+    name = str(job.get("tz") or "").strip()
+    if not name:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:
+        return None
+
+
+def valid_tz(name: str) -> str:
+    name = str(name or "").strip()
+    if not name:
+        return ""
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo(name)
+        return name
+    except Exception:
+        raise ValueError(f"unknown time zone '{name}'") from None
+
+
 def next_run(job: dict, after: float | None = None) -> float:
+    """Next fire time. hour:minute are wall-clock time in the job's zone (the
+    browser that saved it), so "2:00 AM" means 2:00 AM for that admin even
+    when the farm host runs on UTC."""
     from croniter import croniter
-    base = datetime.fromtimestamp(after if after is not None else time.time())
+    ts = after if after is not None else time.time()
+    tz = _tz(job)
+    base = datetime.fromtimestamp(ts, tz) if tz else datetime.fromtimestamp(ts)
     return croniter(cron_of(job), base).get_next(datetime).timestamp()
 
 
@@ -322,6 +351,7 @@ def save_job(data: dict, key: str, by: str, job_id: str | None = None) -> dict:
         "name": (str(data.get("name") or "").strip() or "Always loaded")[:80],
         "models": models, "hour": hour, "minute": minute,
         "days": _clean_days(data.get("days")),
+        "tz": valid_tz(data.get("tz") or ""),
         "enabled": bool(data.get("enabled", True)),
         "key_enc": secrets_vault.encrypt_value(key),
         "saved_by": str(by or "")[:80], "saved_at": time.time(),

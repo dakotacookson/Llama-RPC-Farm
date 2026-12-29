@@ -30869,10 +30869,12 @@ function _alRenderJobs() {
         <button class="small" data-al-edit="${escHtml(j.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
         <button class="small" data-al-del="${escHtml(j.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
       </div>
-      <p class="hint" style="margin:6px 0">${escHtml(_alFmtTime(j.hour, j.minute))}, ${escHtml(_alDaysText(j.days))} · next run ${escHtml(next)} · saved by ${escHtml(j.saved_by || "?")}</p>
+      <p class="hint" style="margin:6px 0">${escHtml(_alFmtTime(j.hour, j.minute))}${j.tz ? " " + escHtml(j.tz) : " server time (edit and save to use your time zone)"}, ${escHtml(_alDaysText(j.days))} · next run ${escHtml(next)} · saved by ${escHtml(j.saved_by || "?")}</p>
       <div class="row" style="gap:6px; flex-wrap:wrap">${chips}</div>
       <p class="hint" style="margin:8px 0 0">Last run: ${escHtml(_alAgo(j.last_run))}${j.last_status ? " · " + escHtml(j.last_status) : ""}${j.last_error ? " — " + escHtml(j.last_error) : ""}</p>
       ${res ? `<ul class="al-results">${res}</ul>` : ""}
+      ${(j.plan_now || []).length ? `<details class="al-plan"><summary class="hint">If it ran right now</summary><ul class="al-results">${j.plan_now.map(p =>
+        `<li><b>${escHtml(byId[p.model] ? byId[p.model].name : p.model)}</b>: ${p.action === "load" ? "would load" : "skip — " + escHtml(p.reason)}</li>`).join("")}</ul></details>` : ""}
     </div>`;
   }).join("");
 }
@@ -30936,7 +30938,8 @@ function _alCheck() {
 async function _alSave() {
   const [h, m] = ($("#al-time").value || "02:00").split(":").map(n => parseInt(n, 10));
   const body = { name: $("#al-name").value.trim(), models: _al.models,
-    hour: isNaN(h) ? 2 : h, minute: isNaN(m) ? 0 : m, days: _al.days, enabled: _al.enabled };
+    hour: isNaN(h) ? 2 : h, minute: isNaN(m) ? 0 : m, days: _al.days, enabled: _al.enabled,
+    tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || "") };
   const msg = $("#al-editor-msg");
   msg.textContent = "Saving…";
   try {

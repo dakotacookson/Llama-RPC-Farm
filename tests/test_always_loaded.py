@@ -152,3 +152,12 @@ def test_routes_hidden_from_everyone_but_unrestricted_admins(monkeypatch):
 def test_auth_me_reports_unrestricted_admin_flag():
     src = open("src/routes/auth.py", encoding="utf-8").read()
     assert '"unrestricted_admin": bool(access.admin_sees_everything())' in src
+
+
+def test_time_zone_makes_2am_local_not_server_time():
+    from zoneinfo import ZoneInfo
+    job = {"hour": 2, "minute": 0, "days": [], "tz": "America/Chicago"}
+    nxt = datetime.fromtimestamp(AL.next_run(job), ZoneInfo("America/Chicago"))
+    assert (nxt.hour, nxt.minute) == (2, 0)
+    with pytest.raises(ValueError):
+        AL.valid_tz("Mars/Olympus")
