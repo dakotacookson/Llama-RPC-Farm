@@ -42,6 +42,13 @@ def test_detect_hardware_auto_enables_rdma(tmp_path, monkeypatch):
         lambda machine, is_local: {"dev": "mlx5_0", "gid": "3",
                                    "ip": "10.0.0.9"})
 
+    # detect_hardware ends with apply_swap_config, which rewrites llama-swap's
+    # config under $HOME: unstubbed it replaced the LIVE farm config with an
+    # empty model list (2026-12-29) and llama-swap unloaded every model.
+    async def _no_apply(*a, **k):
+        return {"pushed": False}
+    monkeypatch.setattr(machines_routes, "apply_swap_config", _no_apply)
+
     res = asyncio.run(machines_routes.detect_hardware("node1"))
     assert res["rdma"] is True
     assert res["rdma_dev"] == "mlx5_0"
