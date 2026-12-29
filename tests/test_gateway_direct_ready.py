@@ -337,6 +337,7 @@ def test_stuck_stop_ends_scripts_after_window(tmp_path, monkeypatch):
             p.kill(); p.wait()
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc"), reason="watchdog needs /proc")
 def test_stuck_stop_waits_while_direct_inflight(monkeypatch):
     swap = _Swap([_row("busy", state="stopping")])
     monkeypatch.setattr(gw, "client", swap)
@@ -351,6 +352,7 @@ def test_stuck_stop_waits_while_direct_inflight(monkeypatch):
     assert called == []
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc"), reason="watchdog needs /proc")
 def test_stuck_stop_clears_when_model_leaves_stopping(monkeypatch):
     swap = _Swap([_row("m", state="stopping")])
     monkeypatch.setattr(gw, "client", swap)
