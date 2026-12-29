@@ -1006,6 +1006,47 @@ async def list_swap_groups():
     return visible
 
 
+@router.get("/api/swap-groups/coverage")
+async def swap_groups_coverage():
+    """Models no serve group holds (the farm runs each in an automatic
+    "auto: <machines>" group: takes turns there, never unloads other
+    groups) and serve-group members that name no model any more.
+
+    Farm housekeeping: only a control identity (unrestricted console or
+    admin key, the same rule as /api/models?full=1) sees it; anyone else
+    gets an empty report, so no model they cannot access is revealed."""
+    if not ((access.gate_open() and access.view_allow() is None)
+            or access.is_admin(None)):
+        return {"ungrouped": [], "missing_members": []}
+    grouped, members = set(), []
+    for g in _engine_groups(cfg.swap_groups):
+        for mem in (g.get("members") or []):
+            grouped.add(str(mem))
+            members.append((g.get("name"), str(mem)))
+    deployments = {}
+    for m in cfg.list_models():
+        mid = str(m.get("model_id") or "").strip()
+        if not mid or not m.get("servers"):
+            continue
+        rows = [(mid, m.get("servers"), bool(m.get("load_balance")))]
+        for v in (m.get("variants") or []):
+            label = str(v.get("label") or "").strip()
+            if label:
+                rows.append((f"{mid}--{label}", v.get("servers") or m.get("servers"),
+                             bool(v.get("load_balance"))))
+        for label, servers, lb in rows:
+            deployments[label] = (sorted({str(x) for x in (servers or [])}, key=str.lower), lb)
+    ungrouped = []
+    for label, (servers, lb) in sorted(deployments.items()):
+        # load-balanced models get their own co-serve group automatically
+        if label in grouped or lb:
+            continue
+        ungrouped.append({"model": label, "servers": servers,
+                          "auto_group": "auto: " + (" + ".join(servers) or "unplaced")})
+    dead = [{"group": g, "member": mem} for g, mem in members if mem not in deployments]
+    return {"ungrouped": ungrouped, "missing_members": dead}
+
+
 @router.post("/api/swap-groups")
 async def add_swap_group(g: SwapGroupIn):
     # DEC-17: new serve groups are stamped with the active engine.

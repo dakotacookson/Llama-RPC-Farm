@@ -5460,7 +5460,24 @@ async function loadServeGroups() {
   try { sgroups = await api("GET", "/api/swap-groups"); }
   catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; return; }
   body.innerHTML = "";
-  if (!sgroups.length) body.innerHTML = '<p class="hint">No serve groups yet — everything runs one-at-a-time (llama-swap default). Use <b>New group</b> to let models run together.</p>';
+  if (!sgroups.length) body.innerHTML = '<p class="hint">No serve groups yet — each machine\'s models take turns on that machine. Use <b>New group</b> to let models run together.</p>';
+  // admin/unrestricted only (the server returns an empty report to anyone
+  // else): models outside every serve group, and members naming no model
+  const cov = await api("GET", "/api/swap-groups/coverage").catch(() => ({}));
+  const missing = new Set((cov.missing_members || []).map(x => `${x.group}\u0000${x.member}`));
+  if ((cov.ungrouped || []).length || missing.size) {
+    const note = document.createElement("div");
+    note.className = "card status-warn";
+    note.style.marginBottom = "10px";
+    const ug = (cov.ungrouped || []).map(u =>
+      `<li><b>${escHtml(u.model)}</b> <span class="hint">(${escHtml((u.servers || []).join(", ") || "no machines")}) → runs in <code>${escHtml(u.auto_group)}</code></span></li>`).join("");
+    const dm = (cov.missing_members || []).map(x =>
+      `<li><b>${escHtml(x.member)}</b> <span class="hint">in ${escHtml(x.group)}: no such model any more, edit the group to remove it</span></li>`).join("");
+    note.innerHTML =
+      (ug ? `<div><i class="fa-solid fa-circle-info"></i> <b>Not in a serve group.</b> Each runs in an automatic group for its machines: it takes turns there and never unloads other groups. Add it to a serve group to choose.</div><ul style="margin:6px 0 0 18px">${ug}</ul>` : "") +
+      (dm ? `<div style="margin-top:${ug ? 8 : 0}px"><i class="fa-solid fa-triangle-exclamation"></i> <b>Group members with no model.</b></div><ul style="margin:6px 0 0 18px">${dm}</ul>` : "");
+    body.appendChild(note);
+  }
   const depByLabel = Object.fromEntries((await sgCachedDeps()).map(x => [x.label, x]));
   for (const g of sgroups) {
     const card = document.createElement("div");
@@ -5470,6 +5487,8 @@ async function loadServeGroups() {
     const chips = (g.members || []).map(m => {
       const dep = depByLabel[m];
       const srv = (dep && dep.servers || []).join(", ");
+      if (missing.has(`${g.name}\u0000${m}`))
+        return `<span class="sg-member-chip status-bad" title="no such model any more"><i class="fa-solid fa-triangle-exclamation"></i>${escHtml(m)}</span>`;
       return `<span class="sg-member-chip" title="${escHtml(srv ? "serves on: " + srv : "")}"><i class="fa-solid fa-cube" style="color:var(--accent)"></i>${escHtml((dep && dep.title) || m)}</span>`;
     }).join("") || '<span class="hint">no members</span>';
     const flags = [

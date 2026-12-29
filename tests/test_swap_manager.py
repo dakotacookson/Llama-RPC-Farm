@@ -333,3 +333,60 @@ def test_unplanned_cascade_model_on_peers_gets_a_needs_tune_script(monkeypatch, 
     text = plan["_scripts"]["start-big-cascade.sh"]
     assert "--rpc" not in text and "Tune" in text and "exit 1" in text
     assert any("needs a Tune" in w for w in plan.get("warnings", []))
+
+
+# ============ serve groups cover every model (no llama-swap default) ======
+
+def _generate_with_groups(monkeypatch, tmp_path, models, groups):
+    _wire(monkeypatch, tmp_path, models, {"engine": "llama_cpp"})
+    by_id = {m["model_id"]: m for m in models}
+    swap_manager.cfg.swap_groups = types.SimpleNamespace(all=lambda: list(groups))
+    swap_manager.cfg.get_model = lambda mid: by_id.get(mid)
+    return swap_manager.generate(str(tmp_path / "config.yaml"), "aibox1")
+
+
+def test_every_model_lands_in_a_group(monkeypatch, tmp_path):
+    """A model left out of every serve group must not fall into llama-swap's
+    built-in default group (swap + exclusive: it unloads every other group,
+    on every machine)."""
+    models = [_model("mine-a"), _model("mine-b"), _model("loose-1"), _model("loose-2")]
+    groups = [{"name": "box1", "members": ["mine-a", "mine-b"], "swap": True,
+               "exclusive": False, "persistent": False, "engine": "llama_cpp"}]
+    plan = _generate_with_groups(monkeypatch, tmp_path, models, groups)
+    doc = yaml.safe_load(plan["yaml"])
+    grouped = {k for g in doc["groups"].values() for k in g["members"]}
+    assert grouped == set(doc["models"])
+    auto = {n: g for n, g in doc["groups"].items() if n.startswith("auto: ")}
+    assert list(auto) == ["auto: aibox1"]
+    g = auto["auto: aibox1"]
+    assert g["members"] == ["loose-1", "loose-2"]
+    assert g["swap"] is True and g["exclusive"] is False and g["persistent"] is False
+    assert any("'loose-1' is not in a serve group" in w for w in plan["warnings"])
+
+
+def test_auto_groups_split_by_machine_set(monkeypatch):
+    by_id = {"a": {"servers": ["aibox1"]}, "b": {"servers": ["aibox3"]},
+             "c": {"servers": ["aibox3", "aibox1"]},
+             "d": {"servers": ["aibox1"], "variants": [{"label": "X", "servers": ["aibox3"]}]}}
+    monkeypatch.setattr(swap_manager, "cfg", types.SimpleNamespace(get_model=lambda m: by_id.get(m)))
+    entries = [{"key": "a", "model_id": "a", "base_model": "a"},
+               {"key": "b", "model_id": "b", "base_model": "b"},
+               {"key": "c", "model_id": "c", "base_model": "c"},
+               {"key": "d--X", "model_id": "d--X", "base_model": "d", "variant": "X"},
+               {"key": "kept", "model_id": "kept", "base_model": "kept"}]
+    out = swap_manager._auto_groups(entries, {"kept": "mine"}, {"auto: aibox1"})
+    assert out == {
+        "auto: aibox1 (2)": {"swap": True, "exclusive": False, "persistent": False, "members": ["a"]},
+        "auto: aibox1 + aibox3": {"swap": True, "exclusive": False, "persistent": False, "members": ["c"]},
+        "auto: aibox3": {"swap": True, "exclusive": False, "persistent": False, "members": ["b", "d--X"]},
+    }
+
+
+def test_fully_grouped_farm_gets_no_auto_groups(monkeypatch, tmp_path):
+    models = [_model("mine-a")]
+    groups = [{"name": "box1", "members": ["mine-a"], "swap": True,
+               "exclusive": False, "persistent": False, "engine": "llama_cpp"}]
+    plan = _generate_with_groups(monkeypatch, tmp_path, models, groups)
+    doc = yaml.safe_load(plan["yaml"])
+    assert not any(n.startswith("auto: ") for n in doc["groups"])
+    assert not any("not in a serve group" in w for w in plan["warnings"])

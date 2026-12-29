@@ -1761,6 +1761,23 @@ def _launch_plan_all(config_path=None, host_name=None):
                 "swap": False, "exclusive": False,
                 "persistent": True, "members": free,
             }
+            for k in free:
+                claimed[k] = name
+        # Serve groups are the only thing that decides what unloads what.
+        # llama-swap puts any model left out of every group into its own
+        # built-in "(default)" group, which is swap AND exclusive: using one
+        # of those models unloads every other group on every machine (one
+        # person's request then stops another person's model on another
+        # box). So no model is left out: each ungrouped model joins an
+        # automatic group for its machines, which takes turns there and
+        # never clears other groups, and the operator is told to place it.
+        for name, g in _auto_groups(entries, claimed, set(swap_groups_out)).items():
+            swap_groups_out[name] = g
+            for k in g["members"]:
+                warnings.append(
+                    f"'{k}' is not in a serve group: placed in '{name}' "
+                    f"(takes turns on those machines, never unloads other "
+                    f"groups). Add it to a serve group to choose.")
         if swap_groups_out:
             doc["groups"] = swap_groups_out
     except Exception as e:
@@ -1775,6 +1792,46 @@ def _launch_plan_all(config_path=None, host_name=None):
         "scripts": sorted(scripts), "script_mids": sorted(script_mids),
         "skipped": skipped, "warnings": warnings, "_scripts": scripts,
     }
+
+
+def _entry_servers(e) -> list:
+    """Machines a generated deployment runs on (its variant's servers when
+    the variant sets them, else the model's)."""
+    try:
+        m = cfg.get_model(e.get("base_model") or e.get("model_id")) or {}
+    except Exception:
+        m = {}
+    servers = list(m.get("servers") or [])
+    label = e.get("variant")
+    if label:
+        for v in (m.get("variants") or []):
+            if str(v.get("label") or "") == str(label) and v.get("servers"):
+                servers = list(v.get("servers"))
+                break
+    return sorted({str(x).strip() for x in servers if str(x).strip()},
+                  key=str.lower)
+
+
+def _auto_groups(entries, claimed, taken_names) -> dict:
+    """Groups for deployments no serve group claimed: one per machine set,
+    swap on (models sharing those machines take turns, so they cannot run
+    a box out of memory together), exclusive off (never unloads any other
+    group), not persistent."""
+    by_machines = {}
+    for e in entries:
+        k = e.get("key")
+        if not k or k in claimed:
+            continue
+        by_machines.setdefault(tuple(_entry_servers(e)), []).append(k)
+    out = {}
+    for machines, keys in sorted(by_machines.items()):
+        base = "auto: " + (" + ".join(machines) if machines else "unplaced")
+        name, n = base, 2
+        while name in taken_names or name in out:
+            name, n = f"{base} ({n})", n + 1
+        out[name] = {"swap": True, "exclusive": False,
+                     "persistent": False, "members": sorted(keys)}
+    return out
 
 
 def _swap_env(host_name):
