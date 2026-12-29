@@ -1,0 +1,408 @@
+"""Always Loaded: scheduled jobs that load chosen models (default 02:00 daily).
+
+Only unrestricted admins can see or change jobs (routes/always_loaded.py
+enforces it). A job runs with the access key of the admin who saved it: the
+key is stored encrypted in the secrets vault, and before every run it is
+re-checked, so a key that was deleted, disabled, demoted or made strict stops
+the job instead of loading anything.
+
+Serve groups are respected, both when saving and when running:
+- a job may not hold two members of one swap (take-turns) group, and may not
+  mix a member of an exclusive group with models from other groups, because
+  those models could never all stay loaded together;
+- a run never unloads anything: a model whose load would push out another
+  loaded model (same swap group, or an exclusive group clearing other
+  groups) is skipped and the reason is recorded.
+Models that are already loaded are skipped. Loads run one at a time through
+the gateway, so they queue behind other loads like any client request.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import threading
+import time
+import uuid
+from datetime import datetime
+
+import config_loader as cfg
+
+STORE = os.path.join(cfg.CONFIG_DIR, "always_loaded.json")
+TICK_S = 30
+# A run that was due while the app was down is only made up if it is at most
+# this late; older misses move on to the next time instead of loading models
+# at a surprising hour.
+CATCH_UP_S = 3600
+DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]  # cron numbering
+
+_LOCK = threading.RLock()
+_TASK: asyncio.Task | None = None
+_RUNNING: set[str] = set()
+
+
+# ---------------- storage ----------------
+def _read() -> list[dict]:
+    try:
+        with open(STORE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        return [j for j in (jobs or []) if isinstance(j, dict) and j.get("id")]
+    except (OSError, ValueError):
+        return []
+
+
+def _write(jobs: list[dict]) -> None:
+    os.makedirs(os.path.dirname(STORE), exist_ok=True)
+    tmp = STORE + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"jobs": jobs}, f, indent=2)
+    os.replace(tmp, STORE)
+
+
+def public(job: dict) -> dict:
+    """Job as the UI sees it: never the encrypted key."""
+    out = {k: v for k, v in job.items() if k != "key_enc"}
+    out["cron"] = cron_of(job)
+    out["key_set"] = bool(job.get("key_enc"))
+    return out
+
+
+def list_jobs() -> list[dict]:
+    with _LOCK:
+        return _read()
+
+
+def get_job(job_id: str) -> dict | None:
+    return next((j for j in list_jobs() if j["id"] == job_id), None)
+
+
+# ---------------- schedule ----------------
+def _clean_days(days) -> list[int]:
+    out = sorted({int(d) for d in (days or []) if str(d).strip().lstrip("-").isdigit()
+                  and 0 <= int(d) <= 6})
+    return out
+
+
+def cron_of(job: dict) -> str:
+    days = _clean_days(job.get("days"))
+    dow = "*" if not days or len(days) == 7 else ",".join(str(d) for d in days)
+    return f"{int(job.get('minute', 0))} {int(job.get('hour', 2))} * * {dow}"
+
+
+def next_run(job: dict, after: float | None = None) -> float:
+    from croniter import croniter
+    base = datetime.fromtimestamp(after if after is not None else time.time())
+    return croniter(cron_of(job), base).get_next(datetime).timestamp()
+
+
+# ---------------- serve groups ----------------
+def serve_groups() -> dict:
+    """Effective llama-swap groups {name: {swap, exclusive, persistent,
+    members}}, read from the config llama-swap is running (it includes the
+    farm's automatic and load-balance groups); falls back to generating it."""
+    import yaml
+    import swap_manager
+    doc = None
+    try:
+        st = swap_manager.load_settings()
+        host = swap_manager.get_host(st["host_name"])
+        eff, _ = swap_manager._effective_config_path(host, st["config_path"])
+        path = swap_manager._host_config_path(host, eff)
+        with open(path, "r", encoding="utf-8") as f:
+            doc = yaml.safe_load(f) or {}
+    except Exception:
+        doc = None
+    if not isinstance(doc, dict) or not doc.get("groups"):
+        try:
+            st = swap_manager.load_settings()
+            gen = swap_manager.launch_plan(st["config_path"], st["host_name"])
+            doc = yaml.safe_load(gen.get("yaml") or "") or {}
+        except Exception:
+            doc = {}
+    out = {}
+    for name, g in (doc.get("groups") or {}).items():
+        if not isinstance(g, dict):
+            continue
+        out[str(name)] = {
+            "swap": bool(g.get("swap", True)),
+            "exclusive": bool(g.get("exclusive", True)),
+            "persistent": bool(g.get("persistent", False)),
+            "members": [str(m) for m in (g.get("members") or [])],
+        }
+    return out
+
+
+def _group_of(groups: dict) -> dict:
+    return {m: name for name, g in groups.items() for m in g["members"]}
+
+
+def conflicts(models: list[str], groups: dict | None = None) -> list[str]:
+    """Why these models can never all stay loaded together (empty = fine)."""
+    groups = serve_groups() if groups is None else groups
+    gof = _group_of(groups)
+    msgs = []
+    by_group: dict[str, list[str]] = {}
+    for m in models:
+        by_group.setdefault(gof.get(m, ""), []).append(m)
+    for name, ms in by_group.items():
+        if name and len(ms) > 1 and groups[name]["swap"]:
+            msgs.append(f"{', '.join(ms)} are in serve group '{name}', which "
+                        f"takes turns: only one of them can be loaded at a time.")
+    for name, ms in by_group.items():
+        if not name or not groups[name]["exclusive"]:
+            continue
+        others = [m for m in models if gof.get(m, "") != name
+                  and not groups.get(gof.get(m, ""), {}).get("persistent")]
+        if others:
+            msgs.append(f"{', '.join(ms)} is in exclusive serve group '{name}': "
+                        f"loading it unloads {', '.join(others)}.")
+    return msgs
+
+
+def plan(models: list[str], loaded: set[str], groups: dict) -> list[dict]:
+    """Decide per model: already loaded, load, or skip (would unload another
+    model). `loaded` is updated as planned loads are assumed to succeed."""
+    gof = _group_of(groups)
+    loaded = set(loaded)
+    steps = []
+    for m in models:
+        if m in loaded:
+            steps.append({"model": m, "action": "skip", "reason": "already loaded"})
+            continue
+        gname = gof.get(m, "")
+        g = groups.get(gname)
+        victims = []
+        if g:
+            if g["swap"]:
+                victims += [x for x in loaded if x != m and gof.get(x) == gname]
+            if g["exclusive"]:
+                victims += [x for x in loaded if gof.get(x, "") != gname
+                            and not groups.get(gof.get(x, ""), {}).get("persistent")]
+        if victims:
+            steps.append({"model": m, "action": "skip", "reason":
+                          f"loading it would unload {', '.join(sorted(set(victims)))} "
+                          f"(serve group '{gname}')"})
+            continue
+        steps.append({"model": m, "action": "load"})
+        loaded.add(m)
+    return steps
+
+
+# ---------------- runtime checks ----------------
+def loaded_models() -> set[str]:
+    """Deployment labels llama-swap reports as loaded (replicas collapsed)."""
+    import urllib.request
+    import swap_manager
+    import load_balance
+    st = swap_manager.status()
+    if not st.get("running"):
+        raise RuntimeError("llama-swap is not running")
+    with urllib.request.urlopen(f"http://127.0.0.1:{st['port']}/v1/models",
+                                timeout=10) as r:
+        data = json.load(r)
+    return set(load_balance.collapse([
+        m["id"] for m in data.get("data", [])
+        if (m.get("status") or {}).get("value") == "loaded"]))
+
+
+def key_still_allowed(key: str) -> bool:
+    """The saving admin's key must still exist, be enabled, be admin and be
+    unrestricted at run time."""
+    import access
+    if not key:
+        return False
+    rec = access.key_record(key)
+    if not rec or not rec.get("admin"):
+        return False
+    return bool(rec.get("unrestricted", rec.get("admin_unrestricted", True)))
+
+
+# ---------------- run ----------------
+def _set(job_id: str, **fields) -> dict | None:
+    with _LOCK:
+        jobs = _read()
+        for j in jobs:
+            if j["id"] == job_id:
+                j.update(fields)
+                _write(jobs)
+                return j
+    return None
+
+
+def run_job(job_id: str, trigger: str = "schedule") -> dict:
+    """Blocking: run one job now. Returns {ok, results, ...}."""
+    import secrets_vault
+    job = get_job(job_id)
+    if not job:
+        return {"ok": False, "error": "job not found"}
+    if job_id in _RUNNING:
+        return {"ok": False, "error": "this job is already running"}
+    _RUNNING.add(job_id)
+    started = time.time()
+    results: list[dict] = []
+    try:
+        key = ""
+        try:
+            key = secrets_vault.decrypt_value(job.get("key_enc") or "")
+        except Exception:
+            key = ""
+        if not key_still_allowed(key):
+            raise PermissionError(
+                "the saving admin's key is gone, disabled, or no longer an "
+                "unrestricted admin; open the job and save it again")
+        groups = serve_groups()
+        loaded = loaded_models()
+        headers = {"Content-Type": "application/json",
+                   "Accept": "application/json",
+                   "Authorization": f"Bearer {key}"}
+        from routes.swap import warm_through_gateway
+        for m in list(job.get("models") or []):
+            # re-plan per model against what is loaded right now
+            step = plan([m], loaded, groups)[0]
+            if step["action"] == "skip":
+                results.append({"model": m, "status": "skipped",
+                                "reason": step["reason"]})
+                continue
+            t0 = time.time()
+            try:
+                warm_through_gateway(m, headers)
+                results.append({"model": m, "status": "loaded",
+                                "seconds": round(time.time() - t0, 1)})
+            except Exception as e:  # noqa: BLE001
+                results.append({"model": m, "status": "failed",
+                                "reason": str(e)[:300]})
+            try:
+                loaded = loaded_models()
+            except Exception:
+                loaded.add(m)
+        failed = [r for r in results if r["status"] == "failed"]
+        status = "failed" if failed and len(failed) == len(results) else (
+            "partial" if failed else "ok")
+        out = {"ok": not failed, "status": status, "results": results}
+    except Exception as e:  # noqa: BLE001
+        out = {"ok": False, "status": "failed", "error": str(e)[:300],
+               "results": results}
+    finally:
+        _RUNNING.discard(job_id)
+    cur = get_job(job_id) or job
+    _set(job_id, last_run=started, last_trigger=trigger,
+         last_status=out["status"], last_error=out.get("error", ""),
+         last_results=out["results"],
+         next_run=next_run(cur) if cur.get("enabled", True) else 0)
+    print(f"[always-loaded] {job.get('name') or job_id} ({trigger}): "
+          f"{out['status']} {[(r['model'], r['status']) for r in out['results']]}",
+          flush=True)
+    return out
+
+
+# ---------------- create / update / delete ----------------
+def save_job(data: dict, key: str, by: str, job_id: str | None = None) -> dict:
+    """Create or update. `key` is the saving admin's access key; it replaces
+    the stored one so the job always runs as whoever saved it last."""
+    import secrets_vault
+    models = []
+    for m in data.get("models") or []:
+        m = str(m).strip()
+        if m and m not in models:
+            models.append(m)
+    if not models:
+        raise ValueError("pick at least one model")
+    bad = conflicts(models)
+    if bad:
+        raise ValueError(" ".join(bad))
+    hour, minute = int(data.get("hour", 2)), int(data.get("minute", 0))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError("time must be between 00:00 and 23:59")
+    if not key:
+        raise ValueError("Always Loaded jobs run with your access key; sign in "
+                         "with an admin key (not the keyless console) to save one")
+    fields = {
+        "name": (str(data.get("name") or "").strip() or "Always loaded")[:80],
+        "models": models, "hour": hour, "minute": minute,
+        "days": _clean_days(data.get("days")),
+        "enabled": bool(data.get("enabled", True)),
+        "key_enc": secrets_vault.encrypt_value(key),
+        "saved_by": str(by or "")[:80], "saved_at": time.time(),
+    }
+    fields["next_run"] = next_run(fields) if fields["enabled"] else 0
+    with _LOCK:
+        jobs = _read()
+        if job_id:
+            for j in jobs:
+                if j["id"] == job_id:
+                    j.update(fields)
+                    _write(jobs)
+                    return j
+            raise KeyError(job_id)
+        job = {"id": uuid.uuid4().hex[:12], "created": time.time(),
+               "last_run": 0, "last_status": "", "last_results": [], **fields}
+        jobs.append(job)
+        _write(jobs)
+        return job
+
+
+def delete_job(job_id: str) -> bool:
+    with _LOCK:
+        jobs = _read()
+        keep = [j for j in jobs if j["id"] != job_id]
+        if len(keep) == len(jobs):
+            return False
+        _write(keep)
+        return True
+
+
+def set_enabled(job_id: str, enabled: bool) -> dict | None:
+    job = get_job(job_id)
+    if not job:
+        return None
+    job["enabled"] = bool(enabled)
+    return _set(job_id, enabled=bool(enabled),
+                next_run=next_run(job) if enabled else 0)
+
+
+# ---------------- scheduler ----------------
+def due_jobs(now: float | None = None) -> list[dict]:
+    now = time.time() if now is None else now
+    return [j for j in list_jobs() if j.get("enabled", True)
+            and 0 < float(j.get("next_run") or 0) <= now]
+
+
+async def _tick():
+    now = time.time()
+    for job in due_jobs(now):
+        if now - float(job["next_run"]) > CATCH_UP_S:
+            _set(job["id"], next_run=next_run(job, now))   # missed long ago
+            continue
+        if job["id"] in _RUNNING:
+            continue
+        # move next_run first so a slow run is never started twice
+        _set(job["id"], next_run=next_run(job, now))
+        await asyncio.to_thread(run_job, job["id"], "schedule")
+
+
+async def _loop():
+    while True:
+        try:
+            await _tick()
+        except Exception as e:  # noqa: BLE001
+            print(f"[always-loaded] tick failed: {e}", flush=True)
+        await asyncio.sleep(TICK_S)
+
+
+async def start():
+    global _TASK
+    if _TASK is None or _TASK.done():
+        _TASK = asyncio.create_task(_loop())
+
+
+async def stop():
+    global _TASK
+    if _TASK:
+        _TASK.cancel()
+        try:
+            await _TASK
+        except BaseException:
+            pass
+        _TASK = None
