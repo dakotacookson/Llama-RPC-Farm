@@ -14,6 +14,7 @@ from . import config, runtimes, scoping
 from .upstream import UpstreamConnection
 
 HEALTH_INTERVAL = 30
+HEALTH_TIMEOUT = 10
 CONNECT_TIMEOUT = 30
 
 
@@ -221,13 +222,7 @@ class Manager:
             try:
                 await asyncio.sleep(HEALTH_INTERVAL)
                 for sid, conn in list(self._connections.items()):
-                    try:
-                        await asyncio.wait_for(conn.refresh_tools(), timeout=10)
-                        conn.status = "connected"
-                        conn.error = ""
-                    except Exception as e:
-                        conn.status = "error"
-                        conn.error = str(e)[:300]
+                    await self._health_check(sid, conn)
                 for s in config.servers():
                     sid = str(s.get("id") or "")
                     if s.get("enabled", True) and sid not in self._connections:
@@ -236,6 +231,31 @@ class Manager:
                 break
             except Exception:
                 await asyncio.sleep(5)
+
+    async def _health_check(self, sid, conn):
+        """Check one server. A server busy with a tool call is alive by definition: its
+        requests run one at a time, so a refresh would queue behind the call and time
+        out, which used to mark long-running servers as dead for good. A server in
+        error (or whose process exited) is reconnected instead of left dead."""
+        if getattr(conn, "busy", False):
+            return
+        if conn.status != "connected" or not getattr(conn, "alive", True):
+            server = config.get_server(sid)
+            if server and server.get("enabled", True):
+                await self._safe_connect(server)
+            return
+        try:
+            await asyncio.wait_for(conn.refresh_tools(), timeout=HEALTH_TIMEOUT)
+            conn.status = "connected"
+            conn.error = ""
+        except asyncio.TimeoutError:
+            if getattr(conn, "busy", False):
+                return                  # a call started meanwhile; check again next round
+            conn.status = "error"
+            conn.error = f"health check timed out after {HEALTH_TIMEOUT}s"
+        except Exception as e:
+            conn.status = "error"
+            conn.error = (str(e) or type(e).__name__)[:300]
 
     async def _startup_impl(self):
         await self._start_all()
