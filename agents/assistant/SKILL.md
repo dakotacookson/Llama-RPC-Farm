@@ -4,6 +4,11 @@ description: Farm Chat Assistant — per-identity encrypted history/settings, th
 area: farm-addons
 files:
   - src/routes/assistant.py
+  - src/assistant_history.py
+  - src/assistant_chat.py
+  - src/assistant_context.py
+  - src/assistant_ingest.py
+  - src/assistant_memory.py
   - src/farm_addons/manager.py
   - src/farm_addons/skills.py
   - src/farm_addons/terminal.py
@@ -34,9 +39,17 @@ is rebuilt per request. UI: the `#tab-assistant` section of `app.js`.
 
 ## Ownership map
 
+**Split rule (2026-12-29).** Only helpers that depend on nothing else in
+`routes/assistant.py` and that no test patches live in the `assistant_*`
+modules above. Tests monkeypatch ~43 names on `routes.assistant`; a function
+that calls one of them must stay in `routes/assistant.py`, or the patch would
+no longer reach it. Before moving more code out, check that it calls none of
+those names (grep `setattr(A, "` in tests). Line numbers below predate the split.
+
 | File | Owns |
 |---|---|
 | `src/routes/assistant.py` | encrypted store, identity/collection, chat CRUD, settings, `/chat` SSE wrapper + tool loop, warm, ingest, memory mgmt, doc context, decision |
+| `src/assistant_history.py` / `assistant_chat.py` / `assistant_context.py` / `assistant_ingest.py` / `assistant_memory.py` | leaf helpers split out of `routes/assistant.py` (2026-12-29): identity/history, chat/streaming, capability context, ingest, memory mgmt. They never import `routes.assistant`; it re-exports every name, so `routes.assistant.X` still resolves. |
 | `src/farm_addons/manager.py` | MCP connections used by the `mcp__<ns>__<tool>` dispatch |
 | `src/farm_addons/terminal.py` | `run_terminal` execution + artifacts |
 | `src/farm_addons/ingest.py` | document embed/chunk/upsert (chunk caps, dim guard) |
