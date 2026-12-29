@@ -1472,7 +1472,7 @@ technical | bugs, errors, login problems</textarea></label>
             <span class="chip-label" id="set-perf-mode-label">Logged mode</span>
           </button>
         </div>
-        <p class="hint" id="set-perf-mode-hint">Logged mode starts every model with llama.cpp scheduler and RPC debug logging (<code>GGML_SCHED_DEBUG</code>, <code>GGML_RPC_DEBUG</code>), which the Visualizer and Logs tabs read. Performance mode turns that logging off for faster generation and hides both tabs for everyone. Switching re-pushes every model's start script; a model that is already loaded keeps its old mode until it is reloaded.</p>
+        <p class="hint" id="set-perf-mode-hint">Logged mode starts every model with llama.cpp scheduler and RPC debug logging (<code>GGML_SCHED_DEBUG</code>, <code>GGML_RPC_DEBUG</code>), which the Visualizer and Logs tabs read. It also runs model servers verbose (<code>-v</code>), so each server's log file holds every request and reply in full. Performance mode turns that logging off, keeps request text out of server logs, for faster generation and hides both tabs for everyone. Switching re-pushes every model's start script; a model that is already loaded keeps its old mode until it is reloaded.</p>
       </div>
       <div class="card" id="settings-defaults-card">
         <details id="defaults-wrap" class="collapsible-panel">

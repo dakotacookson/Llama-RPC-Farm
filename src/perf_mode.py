@@ -6,6 +6,10 @@ the data the Flow visualizer animates and the Live Logs tab shows, but
 llama.cpp prints them on every compute graph, which costs real decode speed
 (measured: 84.2 -> 69.5 t/s at a 249K context, ~350 MB of log per 10 min).
 
+Logged mode also starts llama-server with -v (rpc_manager), which writes
+every request and reply in full to the server's log file; performance mode
+leaves -v off.
+
 Performance mode writes both variables as 0 (llama.cpp: unset or 0 = off).
 An explicit 0 also wins over the peer agent's setdefault("3"), so older
 agents need no update. The visualizer and logs streams are closed while it
