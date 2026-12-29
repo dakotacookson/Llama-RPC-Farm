@@ -429,6 +429,77 @@ def _warm_swap_internal(st, model_id, base_id=""):
         return _json.loads(r.read() or b"{}")
 
 
+def warm_through_gateway(model_id, headers):
+    """Load one model by sending a minimal warmup request through the farm
+    gateway (:8090) with the given identity headers. Shared by the Load
+    button (/api/swap/load) and the Always Loaded scheduler. Raises
+    RuntimeError when the daemon refuses, other errors on timeout."""
+    import time as _time
+    import urllib.request, urllib.error, json as _json
+    # Go through the farm gateway (:8090) with the logged-in user's
+    # identity (session cookie → access key), exactly like API clients.
+    base = _gateway_url("")
+    is_embed = False
+    is_decision = False
+    try:
+        engine = engine_registry.get_engine()
+        base_id = model_id.split("--")[0]
+        emb_ids = {m.get("model_id") for m in
+                   (engine.filter_embedding_models(cfg.list_models()) or [])}
+        dec_ids = {m.get("model_id") for m in
+                   (engine.filter_decision_models(cfg.list_models()) or [])}
+        is_embed = base_id in emb_ids
+        is_decision = base_id in dec_ids
+    except Exception:
+        pass
+    if is_decision:
+        payload = _json.dumps({
+            "model": model_id, "state": "warmup",
+            "questions": {"route": {"type": "choice",
+                                    "instructions": "Pick one",
+                                    "criteria": {"yes": 1, "no": 2}}},
+        }).encode()
+        path = "/v1/systemone"
+    elif is_embed:
+        payload = _json.dumps(
+            {"model": model_id, "input": "hi"}).encode()
+        path = "/v1/embeddings"
+    else:
+        payload = _json.dumps(
+            {"model": model_id,
+             "messages": [{"role": "user", "content": "hi"}],
+             "max_tokens": 1}).encode()
+        path = "/v1/chat/completions"
+    req = urllib.request.Request(
+        base + path, data=payload,
+        headers=headers, method="POST")
+    t0 = _time.time()
+    body = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                body = _json.load(r)
+            break
+        except urllib.error.HTTPError as e:
+            detail = e.read(300).decode("utf-8", "replace")
+            # App startup reloads llama-swap (stop+start); a load that
+            # lands in that window gets a transient 5xx. Retry briefly.
+            if e.code in (500, 502, 503) and attempt < 2:
+                _time.sleep(2)
+                continue
+            raise RuntimeError(
+                f"daemon refused load: HTTP {e.code} {detail}")
+    if body is None:
+        raise RuntimeError("daemon refused load: no response")
+    choice = ((body.get("choices") or [{}])[0].get("message") or {})
+    preview = (choice.get("content") or "")
+    if not preview and body.get("data"):
+        preview = "(embedding ok)"
+    return {"ok": True, "model": model_id,
+            "elapsed_s": round(_time.time() - t0, 1),
+            "preview": preview[:120]}
+
+
 @router.post("/api/swap/load/{model_id}")
 async def swap_load_model(model_id: str, request: Request):
     """Load one model through the running swap daemon: this fires a minimal
@@ -464,72 +535,9 @@ async def swap_load_model(model_id: str, request: Request):
         except Exception as e:
             raise HTTPException(status_code=502,
                                 detail=f"prewarm failed: {e}") from None
-    import time as _time
-
     def warmup():
-        import urllib.request, urllib.error, json as _json
-        # Go through the farm gateway (:8090) with the logged-in user's
-        # identity (session cookie → access key), exactly like API clients.
-        base = _gateway_url("")
-        is_embed = False
-        is_decision = False
-        try:
-            engine = engine_registry.get_engine()
-            base_id = model_id.split("--")[0]
-            emb_ids = {m.get("model_id") for m in
-                       (engine.filter_embedding_models(cfg.list_models()) or [])}
-            dec_ids = {m.get("model_id") for m in
-                       (engine.filter_decision_models(cfg.list_models()) or [])}
-            is_embed = base_id in emb_ids
-            is_decision = base_id in dec_ids
-        except Exception:
-            pass
-        if is_decision:
-            payload = _json.dumps({
-                "model": model_id, "state": "warmup",
-                "questions": {"route": {"type": "choice",
-                                        "instructions": "Pick one",
-                                        "criteria": {"yes": 1, "no": 2}}},
-            }).encode()
-            path = "/v1/systemone"
-        elif is_embed:
-            payload = _json.dumps(
-                {"model": model_id, "input": "hi"}).encode()
-            path = "/v1/embeddings"
-        else:
-            payload = _json.dumps(
-                {"model": model_id,
-                 "messages": [{"role": "user", "content": "hi"}],
-                 "max_tokens": 1}).encode()
-            path = "/v1/chat/completions"
-        req = urllib.request.Request(
-            base + path, data=payload,
-            headers=_gateway_headers(request), method="POST")
-        t0 = _time.time()
-        body = None
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(req, timeout=600) as r:
-                    body = _json.load(r)
-                break
-            except urllib.error.HTTPError as e:
-                detail = e.read(300).decode("utf-8", "replace")
-                # App startup reloads llama-swap (stop+start); a load that
-                # lands in that window gets a transient 5xx. Retry briefly.
-                if e.code in (500, 502, 503) and attempt < 2:
-                    _time.sleep(2)
-                    continue
-                raise RuntimeError(
-                    f"daemon refused load: HTTP {e.code} {detail}")
-        if body is None:
-            raise RuntimeError("daemon refused load: no response")
-        choice = ((body.get("choices") or [{}])[0].get("message") or {})
-        preview = (choice.get("content") or "")
-        if not preview and body.get("data"):
-            preview = "(embedding ok)"
-        return {"ok": True, "model": model_id,
-                "elapsed_s": round(_time.time() - t0, 1),
-                "preview": preview[:120]}
+        return warm_through_gateway(model_id, _gateway_headers(request))
+
     try:
         return await run_in_threadpool(warmup)
     except RuntimeError as e:

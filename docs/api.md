@@ -124,6 +124,34 @@ prefill probes; see [tuner-internals.md](tuner-internals.md).
 | `GET/POST /api/swap-groups`, `PUT/DELETE /api/swap-groups/{name}` | CRUD |
 | Members are model ids; `swap`/`exclusive`/`persistent` map to llama-swap group behavior |
 
+## Always Loaded (System page, unrestricted admins only)
+
+Scheduled jobs that load chosen models (default 02:00 every day). Every route
+answers 404 unless the caller is an admin key with the unrestricted chip on.
+A job runs with the access key of the admin who saved it (stored encrypted in
+the vault, re-checked before each run). Already-loaded models are skipped, a
+run never unloads another model (serve-group rules), and loads go one at a
+time through the gateway. A run missed by more than an hour (app down) waits
+for the next time instead of firing late.
+
+| Method & path | Purpose |
+|---|---|
+| `GET /api/always-loaded` | Jobs (without keys), loadable models with their serve group, loaded models |
+| `POST /api/always-loaded/check` | `{models}` → `{conflicts}`: why they could never all stay loaded |
+| `POST /api/always-loaded` | Create `{name, models, hour, minute, days, enabled}`; `days` are cron numbers 0=Sun..6=Sat, empty = every day. 400 on a serve-group conflict |
+| `PUT /api/always-loaded/{id}` | Update (re-stores the saving admin's key) |
+| `POST /api/always-loaded/{id}/enabled` | `{enabled}` pause/resume |
+| `POST /api/always-loaded/{id}/run` | Run now (blocks; returns per-model loaded/skipped/failed) |
+| `DELETE /api/always-loaded/{id}` | Delete the job (loaded models stay loaded) |
+
+Model renames and deletes are followed automatically: saving a model under a
+new id, removing a variant, or deleting a model updates every job **and every
+serve group** that named it (a job left with no models is paused). A run skips
+any model that no longer exists. Loads run one queue per box in parallel.
+
+Jobs live in `config/always_loaded.json` (0600). `GET /api/auth/me` reports
+`unrestricted_admin` so the UI can show the nav entry.
+
 ## Downloads / HF
 
 | `GET /api/downloads` | Download job list |

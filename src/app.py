@@ -143,6 +143,7 @@ from routes.hf import router as hf_router
 from routes.readiness import router as readiness_router
 from swap_client import _swap_api_get
 from routes.swap import router as swap_router
+from routes.always_loaded import router as always_loaded_router
 from routes.ui_state import router as ui_state_router
 from routes.addons_mcp import router as addons_mcp_router
 from routes.addons_status import router as addons_status_router
@@ -187,7 +188,7 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 addons_qdrant_router, addons_graph_router, skills_host_router,
                 terminal_router, assistant_router, assistant_board_router,
                 endpoints_router, addons_terminal_router, addons_plugins_router,
-                sso_router):
+                sso_router, always_loaded_router):
     app.include_router(_router)
 
 
@@ -755,13 +756,17 @@ async def _start_farm_addons():
         def _chief():
             import assistant_chief
             assistant_chief.start()
+        def _always_loaded():
+            import always_loaded
+            return always_loaded.start()
         def _autoindex():
             from farm_addons import memory_code
             memory_code.start_autoindex_watch(60)
         for name, fn in (("farm-addons", _farm), ("farm-addons-http", _plain),
                          ("automation", _automation),
                          ("board-scheduler", _board), ("chief", _chief),
-                         ("autoindex", _autoindex)):
+                         ("autoindex", _autoindex),
+                         ("always-loaded", _always_loaded)):
             _STARTUP_TASKS.append(_aio.create_task(_bg(name, fn)))
     _APP_READY = True
     _rlog("[boot] ready after %.2fs" % (time.time() - _BOOT_START))
@@ -826,6 +831,11 @@ async def _stop_farm_addons():
         await _aio.wait_for(assistant_automation.stop(), timeout=8)
     except Exception as e:
         print(f"[automation] shutdown failed: {e}")
+    try:
+        import always_loaded
+        await _aio.wait_for(always_loaded.stop(), timeout=8)
+    except Exception as e:
+        print(f"[always-loaded] shutdown failed: {e}")
 
 
 # ---------------- client-IP view gate ----------------

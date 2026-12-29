@@ -851,6 +851,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "launch") loadLaunch();
     if (btn.dataset.tab === "servegroups") { loadServeGroups(); renderServeGroupMembers([]); }
     if (btn.dataset.tab === "access") loadAccess();
+    if (btn.dataset.tab === "always-loaded") loadAlwaysLoaded();
     if (btn.dataset.tab === "client-config") loadEndpoints();
     if (btn.dataset.tab === "user") {
       loadUser();
@@ -21203,6 +21204,9 @@ function _applyAdminTabs(me) {
   if (b) b.hidden = !(_adminTabs && allowCode);
   const sg = $("#tab-btn-setup-guide");
   if (sg) sg.hidden = !_adminTabs;
+  // Always Loaded: unrestricted admins only (the API 404s for everyone else)
+  const al = $("#tab-btn-always-loaded");
+  if (al) al.hidden = !(me && me.admin && me.unrestricted_admin);
   const defaults = $("#settings-defaults-card");
   if (defaults) defaults.hidden = !_adminTabs;
   const perfCard = $("#settings-perf-card");
@@ -30800,3 +30804,203 @@ setInterval(() => {
   };
   setTimeout(() => cmLoad(true), 800);
 })();
+
+/* ---------------- Always Loaded (System) ----------------
+   Unrestricted admins schedule jobs that load chosen models (default
+   02:00 daily). The server enforces the gate and the serve-group rules;
+   this page only edits jobs and shows live conflict hints. */
+const _al = { data: null, editId: null, days: [], models: [], enabled: true, checkTimer: null };
+
+function _alFmtTime(h, m) {
+  const d = new Date(); d.setHours(h, m, 0, 0);
+  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+function _alDaysText(days) {
+  const names = (_al.data && _al.data.days) || ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+  if (!days || !days.length || days.length === 7) return "every day";
+  return days.map(d => names[d]).join(", ");
+}
+function _alAgo(ts) {
+  if (!ts) return "never";
+  const s = Math.round(Date.now() / 1000 - ts);
+  if (s < 90) return "just now";
+  if (s < 5400) return Math.round(s / 60) + " min ago";
+  if (s < 129600) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " days ago";
+}
+
+async function loadAlwaysLoaded() {
+  const st = $("#al-status");
+  try {
+    _al.data = await api("GET", "/api/always-loaded");
+  } catch (e) {
+    if (st) st.textContent = "Could not load Always Loaded: " + (e && e.message ? e.message : e);
+    return;
+  }
+  if (st) st.textContent = _al.data.swap_running
+    ? `${(_al.data.loaded || []).length} model(s) loaded right now.`
+    : "llama-swap is not running: jobs will report a failure until it is.";
+  _alRenderJobs();
+}
+
+function _alRenderJobs() {
+  const box = $("#al-jobs");
+  if (!box) return;
+  const jobs = (_al.data && _al.data.jobs) || [];
+  const byId = Object.fromEntries(((_al.data && _al.data.models) || []).map(m => [m.id, m]));
+  if (!jobs.length) {
+    box.innerHTML = `<div class="card"><p class="hint" style="margin:0">No jobs yet. Use <b>New job</b> to keep models loaded; the default runs at 2:00 AM every day.</p></div>`;
+    return;
+  }
+  box.innerHTML = jobs.map(j => {
+    const res = (j.last_results || []).map(r =>
+      `<li><b>${escHtml(r.model)}</b>: ${escHtml(r.status)}${r.reason ? " — " + escHtml(r.reason) : ""}${r.seconds ? ` (${r.seconds}s)` : ""}</li>`).join("");
+    const chips = (j.models || []).map(mid => {
+      const m = byId[mid];
+      if (!m) return `<span class="hw-chip sso-tag" style="border-color:var(--bad)" title="This model no longer exists (renamed or deleted); edit the job to remove it"><i class="fa-solid fa-triangle-exclamation" style="color:var(--bad)"></i> ${escHtml(mid)} (missing)</span>`;
+      const dot = m && m.loaded ? `<i class="fa-solid fa-circle" style="color:var(--ok);font-size:8px" title="loaded now"></i> ` : "";
+      return `<span class="hw-chip sso-tag" title="${escHtml(m && m.group ? "serve group: " + m.group : "")}">${dot}${escHtml(m ? m.name : mid)}</span>`;
+    }).join(" ");
+    const next = j.enabled && j.next_run ? new Date(j.next_run * 1000).toLocaleString() : "—";
+    return `<div class="card al-job" data-al-id="${escHtml(j.id)}">
+      <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap">
+        <h3 style="margin:0; flex:1">${escHtml(j.name)}</h3>
+        <button type="button" class="hw-chip sso-chip${j.enabled ? " active" : ""}" data-al-toggle="${escHtml(j.id)}" aria-pressed="${j.enabled ? "true" : "false"}"><i class="fa-solid ${j.enabled ? "fa-toggle-on" : "fa-toggle-off"}"></i> ${j.enabled ? "Enabled" : "Paused"}</button>
+        <button class="small" data-al-run="${escHtml(j.id)}"><i class="fa-solid fa-play"></i> Run now</button>
+        <button class="small" data-al-edit="${escHtml(j.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
+        <button class="small" data-al-del="${escHtml(j.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
+      </div>
+      <p class="hint" style="margin:6px 0">${escHtml(_alFmtTime(j.hour, j.minute))}${j.tz ? " " + escHtml(j.tz) : " server time (edit and save to use your time zone)"}, ${escHtml(_alDaysText(j.days))} · next run ${escHtml(next)} · saved by ${escHtml(j.saved_by || "?")}</p>
+      <div class="row" style="gap:6px; flex-wrap:wrap">${chips}</div>
+      <p class="hint" style="margin:8px 0 0">Last run: ${escHtml(_alAgo(j.last_run))}${j.last_status ? " · " + escHtml(j.last_status) : ""}${j.last_error ? " — " + escHtml(j.last_error) : ""}</p>
+      ${res ? `<ul class="al-results">${res}</ul>` : ""}
+      ${(j.plan_now || []).length ? `<details class="al-plan"><summary class="hint">If it ran right now</summary><ul class="al-results">${j.plan_now.map(p =>
+        `<li><b>${escHtml(byId[p.model] ? byId[p.model].name : p.model)}</b>: ${p.action === "load" ? "would load" : "skip — " + escHtml(p.reason)}</li>`).join("")}</ul></details>` : ""}
+    </div>`;
+  }).join("");
+}
+
+function _alOpenEditor(job) {
+  _al.editId = job ? job.id : null;
+  _al.days = job ? [...(job.days || [])] : [];
+  _al.models = job ? [...(job.models || [])] : [];
+  _al.enabled = job ? !!job.enabled : true;
+  $("#al-editor-title").textContent = job ? "Edit job" : "New job";
+  $("#al-name").value = job ? job.name : "";
+  const h = job ? job.hour : 2, m = job ? job.minute : 0;
+  $("#al-time").value = String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
+  $("#al-model-filter").value = "";
+  $("#al-editor-msg").textContent = "";
+  $("#al-editor").hidden = false;
+  _alRenderDays(); _alRenderModels(); _alRenderEnabled(); _alCheck();
+  $("#al-editor").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function _alRenderDays() {
+  const names = (_al.data && _al.data.days) || ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+  const every = !_al.days.length || _al.days.length === 7;
+  const chip = (v, label, on) => `<button type="button" class="hw-chip${on ? " active" : ""}" data-al-day="${v}" aria-pressed="${on ? "true" : "false"}">${escHtml(label)}</button>`;
+  // Mon..Sun order on screen, cron numbers underneath (0 = Sun)
+  $("#al-days").innerHTML = chip("all", "Every day", every) +
+    [1, 2, 3, 4, 5, 6, 0].map(d => chip(d, names[d], !every && _al.days.includes(d))).join("");
+}
+
+function _alRenderModels() {
+  const q = ($("#al-model-filter").value || "").toLowerCase();
+  const models = ((_al.data && _al.data.models) || []).filter(m =>
+    !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || (m.group || "").toLowerCase().includes(q));
+  $("#al-models").innerHTML = models.map(m => {
+    const on = _al.models.includes(m.id);
+    const g = m.group ? ` · ${m.group}${m.group_swap ? " (takes turns)" : ""}${m.group_exclusive ? " (exclusive)" : ""}${m.group_persistent ? " (persistent)" : ""}` : "";
+    return `<button type="button" class="hw-chip${on ? " active" : ""}" data-al-model="${escHtml(m.id)}" aria-pressed="${on ? "true" : "false"}" title="${escHtml(m.id + g)}">${m.loaded ? `<i class="fa-solid fa-circle" style="color:var(--ok);font-size:8px" title="loaded now"></i> ` : ""}${escHtml(m.name)}${m.group ? ` <small style="color:var(--muted)">${escHtml(m.group)}</small>` : ""}</button>`;
+  }).join("") || `<span class="hint">No models match.</span>`;
+  $("#al-model-count").textContent = _al.models.length ? `(${_al.models.length} selected)` : "";
+}
+
+function _alRenderEnabled() {
+  const on = _al.enabled;
+  $("#al-enabled-chip").innerHTML = `<button type="button" class="hw-chip sso-chip${on ? " active" : ""}" id="al-enabled" aria-pressed="${on ? "true" : "false"}"><i class="fa-solid ${on ? "fa-toggle-on" : "fa-toggle-off"}"></i> ${on ? "Enabled" : "Paused"}</button>`;
+}
+
+function _alCheck() {
+  clearTimeout(_al.checkTimer);
+  _al.checkTimer = setTimeout(async () => {
+    const box = $("#al-conflicts");
+    if (!_al.models.length) { box.hidden = true; return; }
+    try {
+      const r = await api("POST", "/api/always-loaded/check", { models: _al.models });
+      const c = r.conflicts || [];
+      box.hidden = !c.length;
+      box.innerHTML = c.map(x => `<div><i class="fa-solid fa-triangle-exclamation"></i> ${escHtml(x)}</div>`).join("");
+    } catch (_) { box.hidden = true; }
+  }, 250);
+}
+
+async function _alSave() {
+  const [h, m] = ($("#al-time").value || "02:00").split(":").map(n => parseInt(n, 10));
+  const body = { name: $("#al-name").value.trim(), models: _al.models,
+    hour: isNaN(h) ? 2 : h, minute: isNaN(m) ? 0 : m, days: _al.days, enabled: _al.enabled,
+    tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || "") };
+  const msg = $("#al-editor-msg");
+  msg.textContent = "Saving…";
+  try {
+    if (_al.editId) await api("PUT", `/api/always-loaded/${encodeURIComponent(_al.editId)}`, body);
+    else await api("POST", "/api/always-loaded", body);
+    $("#al-editor").hidden = true;
+    toast("Always Loaded job saved", "ok");
+    loadAlwaysLoaded();
+  } catch (e) {
+    msg.textContent = "Not saved: " + (e && e.message ? e.message : e);
+  }
+}
+
+on("#al-new", "click", () => _alOpenEditor(null));
+on("#al-cancel", "click", () => { $("#al-editor").hidden = true; });
+on("#al-save", "click", _alSave);
+on("#al-model-filter", "input", _alRenderModels);
+document.addEventListener("click", async (ev) => {
+  const t = ev.target.closest("[data-al-day],[data-al-model],#al-enabled,[data-al-toggle],[data-al-run],[data-al-edit],[data-al-del]");
+  if (!t || !t.closest("#tab-always-loaded")) return;
+  if (t.dataset.alDay !== undefined) {
+    const v = t.dataset.alDay;
+    if (v === "all") _al.days = [];
+    else {
+      const d = parseInt(v, 10);
+      if (!_al.days.length) _al.days = [d];
+      else if (_al.days.includes(d)) _al.days = _al.days.filter(x => x !== d);
+      else _al.days.push(d);
+      if (_al.days.length === 7) _al.days = [];
+    }
+    _alRenderDays(); return;
+  }
+  if (t.dataset.alModel !== undefined) {
+    const id = t.dataset.alModel;
+    _al.models = _al.models.includes(id) ? _al.models.filter(x => x !== id) : [..._al.models, id];
+    _alRenderModels(); _alCheck(); return;
+  }
+  if (t.id === "al-enabled") { _al.enabled = !_al.enabled; _alRenderEnabled(); return; }
+  const jobs = (_al.data && _al.data.jobs) || [];
+  if (t.dataset.alEdit) { _alOpenEditor(jobs.find(j => j.id === t.dataset.alEdit)); return; }
+  if (t.dataset.alToggle) {
+    const j = jobs.find(x => x.id === t.dataset.alToggle);
+    try { await api("POST", `/api/always-loaded/${encodeURIComponent(j.id)}/enabled`, { enabled: !j.enabled }); }
+    catch (e) { toast("Could not change it: " + (e && e.message ? e.message : e), "bad"); }
+    loadAlwaysLoaded(); return;
+  }
+  if (t.dataset.alDel) {
+    const j = jobs.find(x => x.id === t.dataset.alDel);
+    if (!confirm(`Delete the Always Loaded job "${j ? j.name : ""}"? Models already loaded stay loaded.`)) return;
+    try { await api("DELETE", `/api/always-loaded/${encodeURIComponent(t.dataset.alDel)}`); toast("Job deleted", "ok"); }
+    catch (e) { toast("Could not delete: " + (e && e.message ? e.message : e), "bad"); }
+    loadAlwaysLoaded(); return;
+  }
+  if (t.dataset.alRun) {
+    t.disabled = true; t.classList.add("spinning");
+    toast("Running the job: loading models one at a time…", "info");
+    try {
+      const r = await api("POST", `/api/always-loaded/${encodeURIComponent(t.dataset.alRun)}/run`, {});
+      toast(r.ok ? "Job finished" : ("Job finished with problems: " + (r.error || r.status)), r.ok ? "ok" : "bad");
+    } catch (e) { toast("Run failed: " + (e && e.message ? e.message : e), "bad"); }
+    loadAlwaysLoaded();
+  }
+});
