@@ -675,6 +675,16 @@ async def save_model(m: ModelConfigIn, request: Request):
                 reset_result["stopped"].extend(pool.map(_stop_all, names))
         except Exception as e:
             reset_result["errors"].append(str(e))
+    # Keep Always Loaded jobs and serve groups in step with renames and
+    # removed variants BEFORE the swap config is regenerated.
+    try:
+        import always_loaded
+        labels = {str(v.get("label")) for v in (saved.get("variants") or [])
+                  if isinstance(v, dict) and v.get("label")} \
+            if isinstance(saved, dict) and "variants" in saved else None
+        always_loaded.model_changed(orig or mid, mid, labels)
+    except Exception as e:
+        print(f"[always-loaded] model save sync failed: {e}", flush=True)
     # Cascade the save into the running deployment: regenerate the swap
     # config/scripts and reload the daemon in the background.
     push_result = await apply_swap_config(f"model save {mid}", reload=True)
@@ -793,6 +803,11 @@ async def delete_model(model_id: str):
     except Exception:
         pass
     if out["deleted"]:
+        try:
+            import always_loaded
+            out["references_removed"] = always_loaded.model_changed(model_id, None)
+        except Exception as e:
+            print(f"[always-loaded] model delete sync failed: {e}", flush=True)
         await apply_swap_config(f"model delete {model_id}")
         _notify_models_changed()
     return out

@@ -25,6 +25,8 @@ GROUPS = {
 def _store(tmp_path, monkeypatch):
     monkeypatch.setattr(AL, "STORE", str(tmp_path / "always_loaded.json"))
     monkeypatch.setattr(AL, "serve_groups", lambda: GROUPS)
+    monkeypatch.setattr(AL, "deployments", lambda: {
+        m for g in GROUPS.values() for m in g["members"]})
     import secrets_vault
     monkeypatch.setattr(secrets_vault, "encrypt_value", lambda v: "enc:" + v[::-1])
     monkeypatch.setattr(secrets_vault, "decrypt_value",
@@ -189,3 +191,47 @@ def test_run_loads_queues_in_parallel(monkeypatch):
     monkeypatch.setattr(S, "warm_through_gateway", lambda m, h: barrier.wait())
     out = AL.run_job(job["id"])
     assert [r["status"] for r in out["results"]] == ["loaded", "loaded"]
+
+
+# ---------------- renames / deletes ----------------
+def test_remap_rename_delete_and_removed_variant():
+    ids = ["a", "a--x", "a--y", "b", "b--x"]
+    assert AL._remap(ids, "a", "a2", {"x", "y"}) == ["a2", "a2--x", "a2--y", "b", "b--x"]
+    assert AL._remap(ids, "a", "a", {"x"}) == ["a", "a--x", "b", "b--x"]      # y removed
+    assert AL._remap(ids, "a", None) == ["b", "b--x"]                          # deleted
+    assert AL._remap(ids, "a", "a", None) == ids                               # labels unknown: untouched
+
+
+def test_model_changed_updates_jobs_and_serve_groups(monkeypatch):
+    import config_loader as cfg
+    groups = [{"name": "g1", "members": ["a", "a--x", "c"]}, {"name": "g2", "members": ["c"]}]
+    updates = {}
+    monkeypatch.setattr(cfg.swap_groups, "all", lambda: groups)
+    monkeypatch.setattr(cfg.swap_groups, "update", lambda n, u: updates.__setitem__(n, u))
+    monkeypatch.setattr(AL, "conflicts", lambda models, groups=None: [])
+    j1 = AL.save_job({"models": ["a", "c"]}, "sk", "admin")
+    j2 = AL.save_job({"models": ["a--x"]}, "sk", "admin")
+    rep = AL.model_changed("a", "a2", {"x"})
+    assert AL.get_job(j1["id"])["models"] == ["a2", "c"]
+    assert AL.get_job(j2["id"])["models"] == ["a2--x"]
+    assert updates == {"g1": {"members": ["a2", "a2--x", "c"]}}
+    AL.model_changed("a2", None)
+    assert AL.get_job(j1["id"])["models"] == ["c"]
+    gone = AL.get_job(j2["id"])
+    assert gone["models"] == [] and gone["enabled"] is False
+    assert set(rep["jobs"]) and rep["groups"] == ["g1"]
+
+
+def test_run_skips_models_that_no_longer_exist(monkeypatch):
+    import access
+    import routes.swap as S
+    job = AL.save_job({"models": ["side"]}, "sk-1", "admin")
+    AL._set(job["id"], models=["side", "ghost"])
+    monkeypatch.setattr(access, "key_record", lambda t: {"admin": True, "unrestricted": True})
+    monkeypatch.setattr(AL, "loaded_models", lambda: set())
+    monkeypatch.setattr(AL, "deployments", lambda: {"side"})
+    monkeypatch.setattr(S, "warm_through_gateway", lambda m, h: None)
+    out = AL.run_job(job["id"])
+    st = {r["model"]: (r["status"], r.get("reason", "")) for r in out["results"]}
+    assert st["side"][0] == "loaded" and st["ghost"][0] == "skipped"
+    assert "no longer exists" in st["ghost"][1]

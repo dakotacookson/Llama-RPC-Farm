@@ -144,6 +144,11 @@ for the next time instead of firing late.
 | `POST /api/always-loaded/{id}/run` | Run now (blocks; returns per-model loaded/skipped/failed) |
 | `DELETE /api/always-loaded/{id}` | Delete the job (loaded models stay loaded) |
 
+Model renames and deletes are followed automatically: saving a model under a
+new id, removing a variant, or deleting a model updates every job **and every
+serve group** that named it (a job left with no models is paused). A run skips
+any model that no longer exists. Loads run one queue per box in parallel.
+
 Jobs live in `config/always_loaded.json` (0600). `GET /api/auth/me` reports
 `unrestricted_admin` so the UI can show the nav entry.
 

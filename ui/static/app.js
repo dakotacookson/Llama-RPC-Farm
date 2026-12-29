@@ -30857,6 +30857,7 @@ function _alRenderJobs() {
       `<li><b>${escHtml(r.model)}</b>: ${escHtml(r.status)}${r.reason ? " — " + escHtml(r.reason) : ""}${r.seconds ? ` (${r.seconds}s)` : ""}</li>`).join("");
     const chips = (j.models || []).map(mid => {
       const m = byId[mid];
+      if (!m) return `<span class="hw-chip sso-tag" style="border-color:var(--bad)" title="This model no longer exists (renamed or deleted); edit the job to remove it"><i class="fa-solid fa-triangle-exclamation" style="color:var(--bad)"></i> ${escHtml(mid)} (missing)</span>`;
       const dot = m && m.loaded ? `<i class="fa-solid fa-circle" style="color:var(--ok);font-size:8px" title="loaded now"></i> ` : "";
       return `<span class="hw-chip sso-tag" title="${escHtml(m && m.group ? "serve group: " + m.group : "")}">${dot}${escHtml(m ? m.name : mid)}</span>`;
     }).join(" ");

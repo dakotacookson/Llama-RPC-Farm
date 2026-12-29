@@ -249,6 +249,80 @@ def key_still_allowed(key: str) -> bool:
     return bool(rec.get("unrestricted", rec.get("admin_unrestricted", True)))
 
 
+# ---------------- model renames / deletes ----------------
+def deployments() -> set[str]:
+    """Every loadable deployment label right now (model, model--variant)."""
+    out = set()
+    for m in cfg.list_models() or []:
+        mid = str(m.get("model_id") or "")
+        if not mid:
+            continue
+        out.add(mid)
+        for v in m.get("variants") or []:
+            if v.get("label"):
+                out.add(f"{mid}--{v['label']}")
+    return out
+
+
+def _remap(ids: list[str], old: str, new: str | None,
+           labels: set[str] | None = None) -> list[str]:
+    """Apply one model change to a list of deployment labels.
+    old -> new (rename; new=None = deleted). labels = the model's variant
+    labels after the change: old--L survives as new--L only if L is still a
+    variant. Labels of other models are left alone. Order kept, no dups."""
+    out = []
+    for x in ids:
+        base, sep, var = x.partition("--")
+        if base == old or (new and base == new):
+            if new is None:
+                continue                      # model deleted
+            if sep:
+                if labels is not None and var not in labels:
+                    continue                  # variant removed
+                x = f"{new}--{var}"
+            else:
+                x = new
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def model_changed(old: str, new: str | None,
+                  labels: set[str] | None = None) -> dict:
+    """Keep Always Loaded jobs AND serve groups in step with a model save,
+    rename or delete. Called by routes/models.py before the swap config is
+    regenerated, so llama-swap reloads once with consistent groups."""
+    report = {"jobs": [], "groups": []}
+    with _LOCK:
+        jobs = _read()
+        changed = False
+        for j in jobs:
+            before = list(j.get("models") or [])
+            after = _remap(before, old, new, labels)
+            if after != before:
+                j["models"] = after
+                changed = True
+                report["jobs"].append(j.get("name") or j["id"])
+                if not after:
+                    j["enabled"] = False
+                    j["next_run"] = 0
+                    j["last_error"] = "all of this job's models were deleted"
+        if changed:
+            _write(jobs)
+    try:
+        for g in cfg.swap_groups.all():
+            before = list(g.get("members") or [])
+            after = _remap(before, old, new, labels)
+            if after != before:
+                cfg.swap_groups.update(g["name"], {"members": after})
+                report["groups"].append(g["name"])
+    except Exception as e:  # noqa: BLE001
+        report["groups_error"] = str(e)
+    if report["jobs"] or report["groups"]:
+        print(f"[always-loaded] model change {old} -> {new}: {report}", flush=True)
+    return report
+
+
 # ---------------- per-box queues ----------------
 def machines_of(model: str) -> set[str]:
     """Machines a deployment label (model or model--variant) runs on."""
@@ -355,6 +429,9 @@ def run_job(job_id: str, trigger: str = "schedule") -> dict:
                 except Exception:
                     now_loaded = set(loaded)
                 step = plan([m], now_loaded, groups)[0]
+                if m not in known:
+                    step = {"action": "skip", "reason":
+                            "model no longer exists (renamed or deleted)"}
                 if step["action"] == "skip":
                     res = {"model": m, "status": "skipped", "reason": step["reason"]}
                 else:
@@ -368,6 +445,10 @@ def run_job(job_id: str, trigger: str = "schedule") -> dict:
                 with lock:
                     by_model[m] = res
 
+        try:
+            known = deployments() or set(models)   # no configs read: don't skip
+        except Exception:
+            known = set(models)
         queues = load_queues(models, groups)
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=max(1, len(queues))) as pool:
