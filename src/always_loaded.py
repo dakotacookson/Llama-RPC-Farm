@@ -13,8 +13,9 @@ Serve groups are respected, both when saving and when running:
 - a run never unloads anything: a model whose load would push out another
   loaded model (same swap group, or an exclusive group clearing other
   groups) is skipped and the reason is recorded.
-Models that are already loaded are skipped. Loads run one at a time through
-the gateway, so they queue behind other loads like any client request.
+Models that are already loaded are skipped. Loads go through the gateway like
+any client request, one queue per box: models on different machines load in
+parallel, models sharing a machine or serve group load one after another.
 """
 from __future__ import annotations
 
@@ -248,6 +249,59 @@ def key_still_allowed(key: str) -> bool:
     return bool(rec.get("unrestricted", rec.get("admin_unrestricted", True)))
 
 
+# ---------------- per-box queues ----------------
+def machines_of(model: str) -> set[str]:
+    """Machines a deployment label (model or model--variant) runs on."""
+    base, _, variant = model.partition("--")
+    m = next((x for x in (cfg.list_models() or [])
+              if x.get("model_id") == base), None)
+    if not m:
+        return set()
+    servers = list(m.get("servers") or [])
+    if variant:
+        v = next((x for x in m.get("variants") or []
+                  if x.get("label") == variant), None)
+        if v and v.get("servers"):
+            servers = list(v["servers"])
+    return {str(s) for s in servers if s}
+
+
+def load_queues(models: list[str], groups: dict,
+                machines=None) -> list[list[str]]:
+    """Split a job's models into queues that may load in parallel: models
+    sharing a machine or a serve group land in the same queue (kept in job
+    order), so one box never gets two loads at once and serve-group checks
+    stay correct. A model with unknown machines shares a queue with nothing
+    but its group."""
+    parent = {m: m for m in models}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        parent[find(a)] = find(b)
+
+    machines = machines or machines_of
+    gof = _group_of(groups)
+    owner: dict[str, str] = {}
+    for m in models:
+        keys = {"box:" + h for h in machines(m)}
+        if gof.get(m):
+            keys.add("group:" + gof[m])
+        for k in keys:
+            if k in owner:
+                union(m, owner[k])
+            else:
+                owner[k] = m
+    out: dict[str, list[str]] = {}
+    for m in models:
+        out.setdefault(find(m), []).append(m)
+    return list(out.values())
+
+
 # ---------------- run ----------------
 def _set(job_id: str, **fields) -> dict | None:
     with _LOCK:
@@ -287,25 +341,38 @@ def run_job(job_id: str, trigger: str = "schedule") -> dict:
                    "Accept": "application/json",
                    "Authorization": f"Bearer {key}"}
         from routes.swap import warm_through_gateway
-        for m in list(job.get("models") or []):
-            # re-plan per model against what is loaded right now
-            step = plan([m], loaded, groups)[0]
-            if step["action"] == "skip":
-                results.append({"model": m, "status": "skipped",
-                                "reason": step["reason"]})
-                continue
-            t0 = time.time()
-            try:
-                warm_through_gateway(m, headers)
-                results.append({"model": m, "status": "loaded",
-                                "seconds": round(time.time() - t0, 1)})
-            except Exception as e:  # noqa: BLE001
-                results.append({"model": m, "status": "failed",
-                                "reason": str(e)[:300]})
-            try:
-                loaded = loaded_models()
-            except Exception:
-                loaded.add(m)
+        models = list(job.get("models") or [])
+        lock = threading.Lock()
+        by_model: dict[str, dict] = {}
+
+        def run_queue(queue: list[str]):
+            # one queue per box (see load_queues): sequential inside,
+            # queues run in parallel. Re-plan before every load against
+            # what is loaded right now.
+            for m in queue:
+                try:
+                    now_loaded = loaded_models()
+                except Exception:
+                    now_loaded = set(loaded)
+                step = plan([m], now_loaded, groups)[0]
+                if step["action"] == "skip":
+                    res = {"model": m, "status": "skipped", "reason": step["reason"]}
+                else:
+                    t0 = time.time()
+                    try:
+                        warm_through_gateway(m, headers)
+                        res = {"model": m, "status": "loaded",
+                               "seconds": round(time.time() - t0, 1)}
+                    except Exception as e:  # noqa: BLE001
+                        res = {"model": m, "status": "failed", "reason": str(e)[:300]}
+                with lock:
+                    by_model[m] = res
+
+        queues = load_queues(models, groups)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=max(1, len(queues))) as pool:
+            list(pool.map(run_queue, queues))
+        results.extend(by_model[m] for m in models if m in by_model)
         failed = [r for r in results if r["status"] == "failed"]
         status = "failed" if failed and len(failed) == len(results) else (
             "partial" if failed else "ok")

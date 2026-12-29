@@ -161,3 +161,31 @@ def test_time_zone_makes_2am_local_not_server_time():
     assert (nxt.hour, nxt.minute) == (2, 0)
     with pytest.raises(ValueError):
         AL.valid_tz("Mars/Olympus")
+
+
+def test_queues_parallel_per_box_sequential_within():
+    boxes = {"big-a": {"aibox1"}, "dad": {"aibox3"}, "embed": {"Aibox2"},
+             "small": {"Aibox2"}, "laya": {"HP"}, "nomic": {"jetson"}}
+    q = AL.load_queues(["big-a", "dad", "small", "embed", "laya", "nomic"],
+                       GROUPS, machines=lambda m: boxes[m])
+    assert sorted(map(tuple, q)) == sorted([("big-a",), ("dad",), ("small", "embed"),
+                                            ("laya",), ("nomic",)])
+
+
+def test_queues_merge_serve_group_across_boxes():
+    boxes = {"big-a": {"aibox1"}, "big-b": {"aibox3"}}
+    q = AL.load_queues(["big-a", "big-b"], GROUPS, machines=lambda m: boxes[m])
+    assert q == [["big-a", "big-b"]]   # same take-turns group: one queue
+
+
+def test_run_loads_queues_in_parallel(monkeypatch):
+    import threading, access
+    import routes.swap as S
+    job = AL.save_job({"models": ["big-a", "side"]}, "sk-1", "admin")
+    monkeypatch.setattr(access, "key_record", lambda t: {"admin": True, "unrestricted": True})
+    monkeypatch.setattr(AL, "loaded_models", lambda: set())
+    monkeypatch.setattr(AL, "machines_of", lambda m: {"big-a": {"b1"}, "side": {"b2"}}[m])
+    barrier = threading.Barrier(2, timeout=5)
+    monkeypatch.setattr(S, "warm_through_gateway", lambda m, h: barrier.wait())
+    out = AL.run_job(job["id"])
+    assert [r["status"] for r in out["results"]] == ["loaded", "loaded"]
