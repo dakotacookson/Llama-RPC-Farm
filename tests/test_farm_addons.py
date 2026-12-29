@@ -13,6 +13,9 @@ def addons_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("FARM_ADDONS_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setenv("FARM_ADDONS_SKILLS_DIR", str(tmp_path / "skills"))
+    from farm_addons import endpoints
+    monkeypatch.setattr(endpoints, "_tailscale_urls", lambda: [])  # hermetic
+    endpoints._cache["at"] = 0.0
     return tmp_path
 
 
@@ -185,6 +188,43 @@ def test_security_settings_includes_loopback(addons_dir):
     assert "localhost:*" in s.allowed_hosts
     assert "127.0.0.1:*" in s.allowed_hosts
     assert s.enable_dns_rebinding_protection is True
+
+
+def test_security_settings_accepts_the_tls_certificate_names(addons_dir, tmp_path, monkeypatch):
+    """A name the farm's certificate is issued for (e.g. a VPN DNS name)
+    verifies over HTTPS, so /mcp must not reject it as a rebinding host."""
+    import datetime
+    import ipaddress
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    from farm_addons import asgi
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "farm")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(1)
+            .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([
+                x509.DNSName("farm.example.ts.net"), x509.DNSName("*.wild.example"),
+                x509.IPAddress(ipaddress.ip_address("192.0.2.7"))]), critical=False)
+            .sign(key, hashes.SHA256()))
+    pem = tmp_path / "farm.crt"
+    pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    monkeypatch.setenv("FARM_TLS_CERT", str(pem))
+    s = asgi._security_settings()
+    assert "farm.example.ts.net:*" in s.allowed_hosts
+    assert "farm.example.ts.net" in s.allowed_hosts      # default port, no ":443"
+    assert "192.0.2.7:*" in s.allowed_hosts
+    assert "https://farm.example.ts.net:*" in s.allowed_origins
+    assert not any("*.wild" in h for h in s.allowed_hosts)
+
+
+def test_security_settings_without_tls_cert(addons_dir, monkeypatch):
+    from farm_addons import asgi
+    monkeypatch.delenv("FARM_TLS_CERT", raising=False)
+    assert asgi._cert_hosts() == set()
 
 
 def test_registry_normalize_shape():

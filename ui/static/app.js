@@ -1804,6 +1804,19 @@ let accessMemoryPools = [];
 let accessMemorySel = new Set();
 let accessKeysByMask = {};
 
+// A key with items picked for an addon that is off for it: the picks do
+// nothing (e.g. MCP servers selected but MCP off answers 403 on /mcp).
+function _keyAddonWarning(k) {
+  if (!k || k.admin || !Array.isArray(k.addons)) return "";
+  const picks = { mcp: k.mcp_servers, skills: k.skills, prompts: k.prompts,
+                  agents: k.agents, plugins: k.plugins };
+  const off = Object.entries(picks)
+    .filter(([id, sel]) => Array.isArray(sel) && sel.length && !k.addons.includes(id))
+    .map(([id]) => (_ADDON_GRANTS.find(x => x[0] === id) || [id, id])[1]);
+  if (!off.length) return "";
+  return ` <span class="badge status-warn" title="Items are selected but the add-on is off for this key, so they do nothing. Edit the key and turn it on.">${escHtml(off.join(", "))} off</span>`;
+}
+
 async function renderAccessKeys(keys) {
   accessKeysByMask = {};
   for (const k of (keys || [])) accessKeysByMask[k.token_masked] = k;
@@ -1819,7 +1832,7 @@ async function renderAccessKeys(keys) {
   host.innerHTML = (keys || []).length
     ? keys.map(k => `
     <div class="server-chip" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
-      <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
+      <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}${_keyAddonWarning(k)}</span>
       <span class="chip-sub" title="${escHtml((k.models||[]).join(", "))}">${escHtml(k.token_masked)} · ${(k.models||[]).length ? (k.models).length + " model grants" : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b> · <span title="request limits">${escHtml(limText(k.limits))}</span></span>
       <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-qdrant="${escHtml((k.qdrant||[]).join(","))}" data-k-qdrant-restrict="${k.qdrant == null ? 0 : 1}" data-k-obsidian="" data-k-pools="${escHtml((k.memory_pools||[]).join(","))}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
       <button class="small danger" data-k-revoke="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}">Revoke</button>
@@ -1994,6 +2007,53 @@ function _syncCatalogChecks() {
       if (cb) cb.checked = false;
     }
   });
+  _syncAddonItemSections();
+}
+
+// Each addon's per-item picks (servers, skills, ...) only take effect while
+// the addon itself is on for the key. Keep the two visibly in step: picking
+// an item turns its addon on, and an addon that is off marks its picks.
+const _ADDON_ITEM_GRIDS = {
+  mcp: "acc-mcp-grid", skills: "acc-skills-grid", prompts: "acc-prompts-grid",
+  agents: "acc-agents-grid", plugins: "acc-plugins-grid",
+};
+
+function _addonChip(id) {
+  return document.querySelector(`#acc-addons-grid .acc-model-card[data-addon="${id}"]`);
+}
+
+function _ensureAddonOn(id) {
+  const chip = _addonChip(id);
+  if (!chip || chip.classList.contains("sel")) return;
+  chip.classList.add("sel");
+  const cb = chip.querySelector("input");
+  if (cb) cb.checked = true;
+  _syncCatalogChecks();
+  const name = (_ADDON_GRANTS.find(x => x[0] === id) || [id, id])[1];
+  toast(`${name} turned on for this key`, "ok");
+}
+
+function _syncAddonItemSections() {
+  for (const [id, gridId] of Object.entries(_ADDON_ITEM_GRIDS)) {
+    const grid = $("#" + gridId);
+    const chip = _addonChip(id);
+    if (!grid || !chip) continue;
+    const on = chip.classList.contains("sel");
+    let hint = document.getElementById(gridId + "-addon-hint");
+    if (!on) {
+      if (!hint) {
+        hint = document.createElement("div");
+        hint.id = gridId + "-addon-hint";
+        hint.className = "hint status-warn";
+        hint.style.margin = "4px 0";
+        grid.parentNode.insertBefore(hint, grid);
+      }
+      const name = (_ADDON_GRANTS.find(x => x[0] === id) || [id, id])[1];
+      hint.innerHTML = `<i class="fa-solid fa-circle-info"></i> ${escHtml(name)} is off in this key's Add-ons, so these picks do nothing yet. Picking one turns it on.`;
+    } else if (hint) {
+      hint.remove();
+    }
+  }
 }
 
 function _collectAppGrants() {
@@ -16331,8 +16391,10 @@ async function addonsShowClients() {
     const txt = await _addonsTextFetch("/api/addons/clients");
     const data = JSON.parse(txt);
     const parts = ["# Farm Addons — client configuration", ""];
-    if (data.url) parts.push(`Endpoint: \`${data.url}\``, "");
-    if (data.tls_ca_url) parts.push(`Local CA: \`${data.tls_ca_url}\``, "");
+    if (data.url) parts.push(`Endpoint: \`${data.url}\`` + (data.recommended_why ? ` (${data.recommended_why})` : ""), "");
+    const alts = [...(data.trusted_urls || []), data.lan_url, data.https_url].filter(u => u && u !== data.url);
+    if (alts.length) parts.push(`Other addresses: ${[...new Set(alts)].map(u => "`" + u + "`").join(", ")}`, "");
+    if (data.tls_ca_url && data.url === data.https_url) parts.push(`Local CA (needed for this address): \`${data.tls_ca_url}\``, "");
     for (const c of (data.clients || [])) {
       parts.push(`## ${c.name}`, "", "```" + (c.language || ""), c.snippet || "", "```", "");
     }
@@ -16436,6 +16498,13 @@ async function loadAddonsMcp() {
     }
     const ep = $("#addons-endpoint-input");
     if (ep) ep.value = st.endpoint || "";
+    const why = $("#addons-endpoint-why");
+    if (why) {
+      const others = [...(st.endpoint_trusted || []), st.endpoint_lan, st.endpoint_https]
+        .filter(u => u && u !== st.endpoint);
+      why.innerHTML = (st.endpoint_why ? escHtml(st.endpoint_why) : "") +
+        (others.length ? ` · also: ${[...new Set(others)].map(u => `<code>${escHtml(u)}</code>`).join(" ")}` : "");
+    }
     renderAddonsRuntimes(st.runtimes || {});
     renderAddonsUpdates(st.pending_updates || []);
     const r = await api("GET", "/api/addons/mcp/servers").catch(() => ({ servers: [], status: [] }));
@@ -16475,7 +16544,7 @@ function renderAccessMcpGrid(servers, selected) {
       const tok = card.dataset.accMcp;
       const cb = card.querySelector("input");
       if (cb.checked) { accessMcpSel.delete(tok); cb.checked = false; card.classList.remove("sel"); }
-      else { accessMcpSel.add(tok); cb.checked = true; card.classList.add("sel"); }
+      else { accessMcpSel.add(tok); cb.checked = true; card.classList.add("sel"); _ensureAddonOn("mcp"); }
     };
   });
 }
@@ -16499,7 +16568,7 @@ function renderAccessSkillsGrid(items, selected) {
       const slug = card.dataset.accSkill;
       const cb = card.querySelector("input");
       if (cb.checked) { accessSkillsSel.delete(slug); cb.checked = false; card.classList.remove("sel"); }
-      else { accessSkillsSel.add(slug); cb.checked = true; card.classList.add("sel"); }
+      else { accessSkillsSel.add(slug); cb.checked = true; card.classList.add("sel"); _ensureAddonOn("skills"); }
     };
   });
 }
@@ -16523,7 +16592,7 @@ function renderAccessAgentsGrid(items, selected) {
       const id = card.dataset.accAgent;
       const cb = card.querySelector("input");
       if (cb.checked) { accessAgentsSel.delete(id); cb.checked = false; card.classList.remove("sel"); }
-      else { accessAgentsSel.add(id); cb.checked = true; card.classList.add("sel"); }
+      else { accessAgentsSel.add(id); cb.checked = true; card.classList.add("sel"); _ensureAddonOn("agents"); }
     };
   });
 }
@@ -16587,7 +16656,7 @@ function renderAccessPluginsGrid(items, selected) {
       const id = card.dataset.accPlugin;
       const cb = card.querySelector("input");
       if (cb.checked) { accessPluginsSel.delete(id); cb.checked = false; card.classList.remove("sel"); }
-      else { accessPluginsSel.add(id); cb.checked = true; card.classList.add("sel"); }
+      else { accessPluginsSel.add(id); cb.checked = true; card.classList.add("sel"); _ensureAddonOn("plugins"); }
     };
   });
 }
@@ -16607,7 +16676,7 @@ function renderAccessPromptsGrid(items, selected) {
     el.onclick = () => {
       const slug = el.dataset.accPrompt;
       if (accessPromptsSel.has(slug)) accessPromptsSel.delete(slug);
-      else accessPromptsSel.add(slug);
+      else { accessPromptsSel.add(slug); _ensureAddonOn("prompts"); }
       el.classList.toggle("sel", accessPromptsSel.has(slug));
     };
   });
