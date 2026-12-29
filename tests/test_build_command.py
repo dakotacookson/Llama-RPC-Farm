@@ -53,9 +53,11 @@ def test_no_rpc_when_single_node(stub_cfg, monkeypatch):
 
 # ---------------- build_llama_command: visualizer flags injected ----------------
 
-def test_verbose_flags_injected_when_absent(stub_cfg):
-    """The Flow Visualizer's upstream fallback needs -v; build_llama_command
-    injects -v --log-timestamps --log-prefix when the model doesn't set them."""
+def test_verbose_flags_injected_when_absent(stub_cfg, monkeypatch):
+    """Logged mode: the Flow Visualizer's upstream fallback needs -v;
+    build_llama_command injects -v --log-timestamps --log-prefix when the
+    model doesn't set them."""
+    monkeypatch.setattr(rpc_manager.perf_mode, "enabled", lambda: False)
     model = {"model_id": "m", "flags": {"ctx-size": 8192},
              "base_path": "store://llm-models/x.gguf"}
     master = _machine("aibox1", "10.0.0.98", role="master")
@@ -193,3 +195,29 @@ def test_moe_cache_flags_emitted(stub_cfg):
     assert "--n-cpu-moe" in toks and "12" in toks
     assert "--moe-cache-mib" in toks and "4096" in toks
     assert "--moe-cache-cpu-share" in toks and "0.5" in toks
+
+
+def test_performance_mode_launches_without_verbose(stub_cfg, monkeypatch):
+    """Performance mode: no -v (it writes every request and reply to the
+    server log); timestamps/prefix stay, they carry no request text."""
+    monkeypatch.setattr(rpc_manager.perf_mode, "enabled", lambda: True)
+    model = {"model_id": "m", "flags": {"ctx-size": 8192},
+             "base_path": "store://llm-models/x.gguf"}
+    master = _machine("aibox1", "10.0.0.98", role="master")
+    stub_cfg.update({master["name"]: master})
+    cmd = build_llama_command(model, [master["name"]], master_name=master["name"])
+    toks = shlex.split(cmd.replace("\\\n", " ").replace("${PORT}", "8080"))
+    assert "-v" not in toks
+    assert "--log-timestamps" in toks and "--log-prefix" in toks
+
+
+def test_performance_mode_keeps_a_models_own_verbose(stub_cfg, monkeypatch):
+    """A model that sets -v itself keeps it in performance mode."""
+    monkeypatch.setattr(rpc_manager.perf_mode, "enabled", lambda: True)
+    model = {"model_id": "m", "flags": {"-v": True},
+             "base_path": "store://llm-models/x.gguf"}
+    master = _machine("aibox1", "10.0.0.98", role="master")
+    stub_cfg.update({master["name"]: master})
+    cmd = build_llama_command(model, [master["name"]], master_name=master["name"])
+    toks = shlex.split(cmd.replace("\\\n", " ").replace("${PORT}", "8080"))
+    assert toks.count("-v") == 1
