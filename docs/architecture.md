@@ -13,6 +13,14 @@ A single FastAPI process (`src/app.py`) that:
 5. Subscribes to llama-swap's HTTP log streams and re-publishes them as
    WebSockets for the visualizer and live-logs tabs.
 6. Serves a native Chat tab (vanilla JS + `GET /api/chat/models` / streaming `POST /api/chat`, forwarded server-side to llama-swap) — no separate chat service.
+7. Runs the `:8090` gateway in-process: API keys, model grants, quotas, and
+   routing to llama-swap or straight to an already-loaded model.
+8. Hosts the **Harness** (`routes/assistant.py` + `assistant_*`): per-identity
+   agent chat, task board, sub-agents, automations, memory, and the bridge to
+   companion apps (`companion_harness.py`).
+9. Hosts **Farm Addons** (`src/farm_addons/`): MCP servers aggregated behind
+   one keyed `/mcp` endpoint, skills, prompts, plugins, memory backends and
+   the terminal.
 
 ## How it works, in one breath
 
@@ -43,10 +51,17 @@ scripts.
 | `config_loader.py` | YAML CRUD store classes (`machines`, `groups`, `models`, `swap_groups`), model helpers (`list_models`, variant resolution), hardware fingerprinting, model↔hardware sync. Owns the engine enum vocabulary. Machine reads strip secret fields; all writes funnel through one vaulting/sanitizing save boundary. |
 | `secret_fields.py` | Single naming policy for secret fields (`is_secret_key` / `strip_secret_keys`) shared by the machine store, API responses, and `farmctl` snapshot redaction. |
 | `engine_registry.py` | Engine adapter seam (`llama_cpp`): `load_settings` applies the engine schema (enum — bad values are startup errors, never silent fallback); `get_engine(settings)` is the one seam app.py dispatches on. Adapters implement the `EngineAdapter` Protocol (build_command / probe / swap_entries / validate_model_config / validate_hosts / ui_hints); `LlamaCppAdapter` is pure delegation to rpc_manager/swap_manager. |
-| `rpc_manager.py` | The biggest module (~2.6k lines): RPC server start/stop/status, port rolling, per-port state files, `build_llama_command`, `compute_rpc_map`, bash/PowerShell script generation, RDMA gating, llama-swap host bin resolution. |
+| `swap_gateway.py` | The `:8090` gateway (~1.5k lines): key/grant/quota checks, model-id rewrite, direct route to loaded models, drain before swaps, one-at-a-time cold loads, stuck-stop watchdog (see *Serving flow*). |
+| `cascade_tune.py` / `cascade_launch.py` | Cascade engine models: Tune runs Cascade's probe on each machine (reports cached per command+model+binary+cards) and `cascade-plan.py --json`; the start script launches each peer's stage server through its agent, then the main server, and stops them together. |
+| `load_balance.py` / `placement.py` | Replica selection across machines; device/layer placement used by the model editor and tuner. |
+| `access.py` / `sso.py` | Access keys, grants, default-deny gate; single sign-on for companion apps. |
+| `companion_harness.py` | Bridge between the Harness and companion desktop apps (jobs run on the user's machine). |
+| `routes/assistant.py` | The Harness backend (~15.6k lines, the largest file): chat tool loop, sessions, per-identity store, board, memory, streaming. Helpers live in `assistant_*.py`. |
+| `farm_addons/` | Addons: `manager.py` + `upstream.py` (one actor task per MCP server, see *Farm Addons*), `aggregator.py` (the `/mcp` endpoint), `skills.py`, memory backends, terminal. |
+| `rpc_manager.py` | The biggest serving module (~3.4k lines): RPC server start/stop/status, port rolling, per-port state files, `build_llama_command`, `compute_rpc_map`, bash/PowerShell script generation, RDMA gating, llama-swap host bin resolution. |
 | `rpc_tls.py` | Optional mutual-TLS transport wrapper for RPC: CA/peer/master certs, peer TLS ports, master-side client proxies. Existing RPC ports and numbering are unchanged. |
 | `swap_manager.py` | llama-swap daemon: settings, `generate()` (builds full config.yaml plan from model configs), push, `launch()` orchestration, `stop()`, `reload_daemon()`, systemd/win/mac service paths, backup + validation. |
-| `tuner.py` | Math estimate (VRAM fit, KV bytes, split weights) + staged live benchmark search. Writes tuning results back into model configs. |
+| `tuner.py` | (~3.2k lines) Math estimate (VRAM fit, KV bytes, split weights) + staged live benchmark search. Writes tuning results back into model configs. |
 | `llamacpp_installer.py` | Downloads the right llama.cpp prebuilt per OS/vendor/arch/glibc and updates `llama_bin`. |
 | `swap_installer.py` | Downloads the official llama-swap prebuilt per OS/arch, skip-if-present, updates swap settings' binary. Single-host tool — no fleet install. |
 | `stats_collector.py` | GPU/CPU/RAM stats: local or peer-agent; three OS branches (linux `/proc`+nvidia-smi, Windows PowerShell, macOS sysctl/top). |
@@ -115,12 +130,42 @@ then waits for the HTTP port.
 ## Serving flow (runtime)
 
 ```
+client → gateway :8090
+  → key, model grant, quota; model id rewritten to the canonical id
+  → model already loaded and serving?  → sent straight to its llama-server port
+                                          (FARM_GATEWAY_DIRECT, in-flight requests counted)
+  → otherwise (cold or swapping)       → llama-swap; a swap first drains in-flight direct
+                                          requests of the models it will stop
+                                          (FARM_GATEWAY_DRAIN_SECONDS); cold loads run one at a
+                                          time so several multi-GB loads don't starve the NAS link
+  → watchdog: a model stuck in "stopping" longer than FARM_GATEWAY_STUCK_STOP_SECONDS
+    (default 180) gets its script processes ended (Linux, via /proc)
 client → llama-swap :8080 (proxy)
   → matches model id → starts/keeps warm its wrapper script
     → script starts RPC peers through each agent (/rpc/ensure) + llama-server --rpc host:port,host:port
   → llama-server logs GGML_SCHED_DEBUG per-tensor lines + upstream chunks
     → app tails /logs/stream/{proxy,upstream} → WebSockets → UI
 ```
+
+**Cascade models** (`llama_bin` is `llama-cascade-server`) skip `ggml-rpc-server`.
+Their start script (`cascade_launch.py`) writes each peer's planned stage script
+through the agent, starts it on the stage's own port, waits until every stage
+listens, then runs the main server on llama-swap's port. When the main server
+exits, every stage it started is stopped, so the model fails as one, like stock
+RPC. The farm only uses Cascade's documented interfaces (probe report,
+`cascade-plan.py --json`); Cascade runs without the farm.
+
+## Farm Addons: MCP hosting
+
+Each upstream MCP server (stdio, Streamable HTTP or SSE) is owned by one
+long-lived asyncio task (`farm_addons/upstream.py`); every request to it goes
+through that task's queue, so requests to one server run **one at a time**.
+`aggregator.py` exposes all servers behind the keyed `/mcp` endpoint as
+`<namespace>__<tool>`. A health loop (`manager.py`, every 30 s, 10 s timeout)
+refreshes each server's tool list; a server busy with a tool call is skipped
+(its refresh would queue behind the call), and a server in error or whose
+process exited is reconnected. Spawned servers get a minimal environment
+(`sanitized_env`): farm secrets never reach third-party server code.
 
 ## Frontend structure (ui/static/app.js)
 
@@ -142,6 +187,15 @@ persistent elements, so they transition naturally.
 + top line + glowing dot) or `offline` (red border + pulsing top bar +
 red dot) classes — a down machine must read as DOWN, not just faded.
 Motion (pulsing) is reserved for offline; healthy cards are static green.
+
+## Companion local mode
+
+The companion repo's `local/` is a near-complete copy of this app for its
+local mode. `scripts/farm-sync.py` there keeps it in step: it records the farm
+commit `local/` was synced from, copies farm-only changes, 3-way merges files
+both sides changed, skips farm-only features (sign-in, remote access) and lists
+shared files that need a hand port. Changes to shared modules here show up in
+its weekly drift report.
 
 ## State copies (important)
 
