@@ -1,8 +1,5 @@
-"""Gateway cold-load serialization: only the first cold model start may
-hold the load lock; warm models keep full concurrency.
-
-Background: several cold GGUF pulls at once saturate the NAS link and can
-stall the farm, so :8090 admits one cold start at a time.
+"""Gateway cold-load serialization: cold starts of the SAME model wait for
+one load; different models load in parallel; warm models never wait.
 """
 import asyncio
 import os
@@ -41,14 +38,14 @@ class _FakeClient:
         finally:
             self.active -= 1
         self.calls += 1
-        self.ready.add("m1")
+        self.ready.add(getattr(req, "key", "m1"))
         return types.SimpleNamespace(status_code=self.status)
 
 
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch):
     gw._warm_cache.clear()
-    gw._cold_load_lock = asyncio.Lock()
+    gw._cold_locks.clear()
     yield
     gw._warm_cache.clear()
 
@@ -87,3 +84,15 @@ def test_probe_failure_bypasses_serialization(monkeypatch):
     fake = _FakeClient(fail_probe=True)
     monkeypatch.setattr(gw, "client", fake)
     assert asyncio.run(gw._is_warm("m1")) is True
+
+
+def test_different_models_cold_load_in_parallel(monkeypatch):
+    fake = _FakeClient()
+    monkeypatch.setattr(gw, "client", fake)
+
+    async def run():
+        reqs = [types.SimpleNamespace(key=k) for k in ("m1", "m2", "m3")]
+        return await asyncio.gather(*[gw._cold_send(r, r.key) for r in reqs])
+    asyncio.run(run())
+    assert fake.calls == 3
+    assert fake.max_active == 3

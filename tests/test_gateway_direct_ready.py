@@ -83,7 +83,7 @@ def _reset(tmp_path, monkeypatch):
         d.clear()
     gw._draining.clear()
     gw._ready_ts = 0.0
-    gw._cold_load_lock = asyncio.Lock()
+    gw._cold_locks.clear()
     yield
 
 
