@@ -949,7 +949,9 @@ def sync_models_to_hardware():
     device_order / expose blocks with the CURRENT machine hardware slots.
     Dead slots (GPU count shrank / vendor changed) are dropped, new slots
     appended, order preserved, RAM entries kept iff RAM is available.
-    Skips tuner scratch configs. Returns list of updated model ids."""
+    A machine reporting 0 GPUs is left untouched (unknown, not removed).
+    Only user actions call this (Detect Hardware); the background watcher
+    never does. Skips tuner scratch configs. Returns updated model ids."""
     import gpu_vendor
     hw = {}
     for m in machines.all():
@@ -980,9 +982,17 @@ def sync_models_to_hardware():
                 if res == "RAM":
                     if has_ram and c not in out:
                         out.append(c)
+                elif not slots:
+                    # A machine that reports NO GPUs right now is treated as
+                    # unknown, never as "its cards were removed": a box that
+                    # rebooted (or whose driver is still loading) reports 0
+                    # GPUs, and dropping its chips here emptied device_order
+                    # for good (2027-01-01). Keep the chip; a real card
+                    # removal is re-tuned by the user.
+                    if c not in out:
+                        out.append(c)
                 elif res in slots and c not in out:
                     out.append(c)
-                dirty = True
             # append missing GPU slots of machines already referenced
             for c in list(out):
                 mn, res = c.rsplit("-", 1)
@@ -1009,7 +1019,8 @@ def sync_models_to_hardware():
             for mn in list(expose.keys()):
                 block = expose.get(mn) or {}
                 slots, _ = hw.get(mn, ([], False))
-                if not slots and not (block.get("gpus")):
+                if not slots:
+                    # 0 GPUs reported = unknown; keep the saved GPU list
                     continue
                 gpus = block.get("gpus") or []
                 new_gpus = [g for g in gpus if g in slots]
@@ -1036,7 +1047,7 @@ def sync_models_to_hardware():
                 for mn in list(vexpose.keys()):
                     block = vexpose.get(mn) or {}
                     slots, _ = hw.get(mn, ([], False))
-                    if not slots and not (block.get("gpus")):
+                    if not slots:
                         continue
                     gpus = block.get("gpus") or []
                     new_gpus = [g for g in gpus if g in slots]
