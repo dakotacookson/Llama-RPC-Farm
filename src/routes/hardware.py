@@ -19,11 +19,14 @@ router = APIRouter()
 
 
 # ---------------- background hardware watcher ----------------
-# Polls every machine's full stats on a slow timer and persists CHANGES into
-# machines.yaml (GPU count/names, VRAM, RAM). Swapped cards show up in the
-# Machines page + visualizer without manual "Detect Hardware" clicks, and
-# model configs get reconciled to the new slot layout automatically.
-_hw_watcher_state = {"running": False, "last": {}}
+# Polls every machine's full stats on a slow timer and REPORTS hardware that
+# differs from machines.yaml (GPU count/names, VRAM, RAM). It never writes
+# machines.yaml or any model config: a box that comes back before its GPU
+# driver loads reports 0 GPUs, and the old auto-sync then stripped that box's
+# cards from every model (device_order emptied -> launch with -ngl 0 -> OOM
+# loop, 2027-01-01). Applying a hardware change is a user action: the
+# Machines page "Detect Hardware" buttons (routes/machines.py) do that.
+_hw_watcher_state = {"running": False, "last": {}, "pending": {}}
 HW_WATCH_INTERVAL_S = 120  # low frequency: agent round-trip per machine
 
 
@@ -38,9 +41,10 @@ def _hw_fingerprint(machine):
 
 
 def hw_watch_once():
-    """One watcher pass: collect full stats from all online machines,
-    persist any hardware delta into machines.yaml, sync model configs.
-    Returns {"changed": [...], "synced_models": [...] }."""
+    """One watcher pass: collect full stats from all online machines and
+    report any hardware delta against machines.yaml. Read-only: nothing is
+    written. Returns {"changed": [...], "synced_models": [], "applied": False,
+    "pending": {machine: {"saved": fp, "detected": fp, "update": upd}}}."""
     try:
         import discovery as _disc
         _disc.reconcile_machine_ips()
@@ -48,6 +52,7 @@ def hw_watch_once():
         pass
     machines = cfg.machines.all()
     changed = []
+    pending = {}
 
     def probe(m):
         try:
@@ -105,11 +110,13 @@ def hw_watch_once():
                     stats["ram_total_gb"])
         except (ValueError, KeyError, TypeError):
             continue
-        if _hw_fingerprint(cur) != _hw_fingerprint(upd):
-            cfg.machines.update(name, upd)
+        saved_fp, new_fp = _hw_fingerprint(cur), _hw_fingerprint(upd)
+        if saved_fp != new_fp:
             changed.append(name)
-    synced = cfg.sync_models_to_hardware() if changed else []
-    return {"changed": changed, "synced_models": synced}
+            pending[name] = {"saved": list(saved_fp), "detected": list(new_fp),
+                             "update": upd}
+    return {"changed": changed, "synced_models": [], "applied": False,
+            "pending": pending}
 
 
 def _hw_watcher_loop():
@@ -118,10 +125,16 @@ def _hw_watcher_loop():
         # doing it twice per pass doubled the repush churn on an IP heal.
         try:
             res = hw_watch_once()
-            if res["changed"]:
-                print(f"[hw-watcher] hardware changed on: {res['changed']}"
-                      + (f" — synced {len(res['synced_models'])} model config(s)"
-                         if res["synced_models"] else ""))
+            prev = _hw_watcher_state.get("pending") or {}
+            cur = res.get("pending") or {}
+            for name, p in cur.items():
+                # log once per new difference, not every 120 s pass
+                if (prev.get(name) or {}).get("detected") != p["detected"]:
+                    print(f"[hw-watcher] hardware on {name} differs from the "
+                          f"saved record (saved {p['saved']}, detected "
+                          f"{p['detected']}); not applied. Use Detect "
+                          f"Hardware on the Machines page to apply it.")
+            _hw_watcher_state["pending"] = cur
         except Exception as e:
             print(f"[hw-watcher] pass failed: {e}")
         time.sleep(HW_WATCH_INTERVAL_S)
@@ -144,7 +157,8 @@ async def start_hw_watcher():
 @router.get("/api/hardware/changes")
 async def hardware_changes():
     """Manual re-check right now (same logic as the background watcher).
-    Returns which machines changed + how many model configs were synced."""
+    Read-only: reports which machines differ from their saved record; it
+    never applies anything (Detect Hardware does that)."""
     return await run_in_threadpool(hw_watch_once)
 
 

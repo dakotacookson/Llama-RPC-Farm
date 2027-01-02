@@ -190,13 +190,16 @@ def test_hw_watch_preserves_board_arch_and_sub_gb_ram(monkeypatch):
         "status": "online", "gpus": [], "cores": 8, "ram_total_gb": 0.4,
         "board": "Raspberry Pi Zero 2 W Rev 1.0", "arch": "aarch64"})
 
-    hardware.hw_watch_once()
+    res = hardware.hw_watch_once()
 
-    det = writes["pi"]["detected"]
+    # the watcher is report-only: it proposes the merged record, never writes
+    assert writes == {}
+    upd = res["pending"]["pi"]["update"]
+    det = upd["detected"]
     assert det["board"] == "Raspberry Pi Zero 2 W Rev 1.0"
     assert det["arch"] == "aarch64"
     assert det["ram_total_gb"] == 0.4
-    assert writes["pi"]["ram_total_gb"] == 0.4
+    assert upd["ram_total_gb"] == 0.4
 
 
 def test_cpu_ram_budget_uses_selected_ram(monkeypatch):
@@ -306,3 +309,28 @@ def test_pick_compiler_prefers_newer_and_handles_gcc8(monkeypatch):
     _cc, cxx, extra = b._pick_compiler()
     assert cxx == "/usr/bin/g++-8"
     assert "-DCMAKE_CXX_STANDARD_LIBRARIES=-lstdc++fs" in extra
+
+
+def test_sync_keeps_chips_of_machine_reporting_zero_gpus(tmp_path, monkeypatch):
+    """Regression 2027-01-01: a box that came back before its GPU driver
+    loaded reported 0 GPUs and the sync emptied a variant's device_order,
+    so the model launched with -ngl 0 and ran out of memory on every load."""
+    import yaml
+    import config_loader as cfg
+
+    box = {"name": "box3", "gpu_vendor": "nvidia", "gpu": "",
+           "detected": {"gpu_names": [], "ram_total_gb": 24}}
+    monkeypatch.setattr(cfg.machines, "all", lambda: [box])
+    monkeypatch.setattr(cfg, "MODELS_DIR", str(tmp_path))
+    model = {"model_id": "m", "device_order": "box3-CUDA0,box3-CUDA2,box3-CUDA1",
+             "expose": {"box3": {"mode": "both", "gpus": ["CUDA0", "CUDA1", "CUDA2"]}},
+             "variants": [{"label": "V", "device_order": "box3-CUDA0,box3-CUDA2,box3-CUDA1",
+                           "expose": {"box3": {"mode": "both",
+                                               "gpus": ["CUDA0", "CUDA1", "CUDA2"]}}}]}
+    (tmp_path / "m.yaml").write_text(yaml.safe_dump(model))
+
+    assert cfg.sync_models_to_hardware() == []
+    got = yaml.safe_load((tmp_path / "m.yaml").read_text())
+    assert got["device_order"] == "box3-CUDA0,box3-CUDA2,box3-CUDA1"
+    assert got["variants"][0]["device_order"] == "box3-CUDA0,box3-CUDA2,box3-CUDA1"
+    assert got["variants"][0]["expose"]["box3"]["gpus"] == ["CUDA0", "CUDA1", "CUDA2"]
